@@ -202,12 +202,44 @@ impl Config {
     }
 
     /// Find all of yabridge's files based on `yabridge_home`. For the binaries we'll search for
-    /// them the exact same way as yabridge itself will.
+    /// them the exact same way as yabridge itself will. Without `yabridge_home`, a copy of yabridge
+    /// that is not in any of the usual places is still found when yabridgectl sits in the same
+    /// directory as its libraries (as in the release archives) or in a `bin` directory next to
+    /// their `lib` directory.
     pub fn files(&self) -> Result<YabridgeFiles> {
+        let error = match self.files_in(self.yabridge_home.as_deref()) {
+            Ok(files) => return Ok(files),
+            Err(error) if self.yabridge_home.is_some() => return Err(error),
+            Err(error) => error,
+        };
+
+        let executable_directory = env::current_exe()
+            .ok()
+            .and_then(|executable| executable.parent().map(Path::to_path_buf));
+        let candidates: Vec<PathBuf> = executable_directory
+            .iter()
+            .flat_map(|directory| {
+                [
+                    Some(directory.clone()),
+                    directory.parent().map(|parent| parent.join("lib")),
+                ]
+            })
+            .flatten()
+            .collect();
+        match candidates
+            .iter()
+            .find(|directory| directory.join(VST2_CHAINLOADER_NAME).exists())
+        {
+            Some(directory) => self.files_in(Some(directory)),
+            None => Err(anyhow!("{} It is not next to yabridgectl either.", error)),
+        }
+    }
+
+    fn files_in(&self, yabridge_home: Option<&Path>) -> Result<YabridgeFiles> {
         let xdg_dirs = yabridge_directories()?;
 
         // First find `libyabridge-chainloader-vst2.so`
-        let vst2_chainloader: PathBuf = match &self.yabridge_home {
+        let vst2_chainloader: PathBuf = match yabridge_home {
             Some(directory) => {
                 let candidate = directory.join(VST2_CHAINLOADER_NAME);
                 if candidate.exists() {
