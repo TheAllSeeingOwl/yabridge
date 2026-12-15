@@ -557,7 +557,8 @@ void CLAP_ABI clap_host_proxy::ext_voice_info_changed(const clap_host_t* host) {
     assert(host && host->host_data);
     auto self = static_cast<const clap_host_proxy*>(host->host_data);
 
-    self->bridge_.send_main_thread_message(clap::ext::voice_info::host::Changed{
+    self->bridge_.send_mutually_recursive_main_thread_message(
+        clap::ext::voice_info::host::Changed{
         .owner_instance_id = self->owner_instance_id()});
 }
 

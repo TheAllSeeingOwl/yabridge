@@ -100,13 +100,13 @@ ClapBridge::ClapBridge(MainContext& main_context,
     }
     if (!entry_) {
         throw std::runtime_error(
-            "" + plugin_dll_path +
+            "'" + plugin_dll_path +
             "' does not export the 'clap_entry' entry point.");
     }
 
     if (!clap_version_is_compatible(entry_->clap_version)) {
         throw std::runtime_error(
-            "" + plugin_dll_path + "' has an incompatible CLAP version (" +
+            "'" + plugin_dll_path + "' has an incompatible CLAP version (" +
             std::to_string(entry_->clap_version.major) + "." +
             std::to_string(entry_->clap_version.minor) + "." +
             std::to_string(entry_->clap_version.revision) + ").");

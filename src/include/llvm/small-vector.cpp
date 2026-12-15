@@ -17,6 +17,7 @@
 
 #define LLVM_ENABLE_EXCEPTIONS
 
+#include <new>
 #include <cstdint>
 #ifdef LLVM_ENABLE_EXCEPTIONS
 #include <stdexcept>
@@ -120,7 +121,12 @@ void* SmallVectorBase<Size_T>::mallocForGrow(size_t MinSize,
                                              size_t& NewCapacity) {
     NewCapacity = getNewCapacity<Size_T>(MinSize, TSize, this->capacity());
     // return llvm::safe_malloc(NewCapacity * TSize);
-    return malloc(NewCapacity * TSize);
+    void* NewElts = malloc(NewCapacity * TSize);
+    if (!NewElts) {
+        throw std::bad_alloc();
+    }
+
+    return NewElts;
 }
 
 // Note: Moving this function into the header may cause performance regression.
@@ -133,12 +139,18 @@ void SmallVectorBase<Size_T>::grow_pod(void* FirstEl,
     void* NewElts;
     if (BeginX == FirstEl) {
         NewElts = malloc(NewCapacity * TSize);
+        if (!NewElts) {
+            throw std::bad_alloc();
+        }
 
         // Copy the elements over.  No need to run dtors on PODs.
         memcpy(NewElts, this->BeginX, size() * TSize);
     } else {
         // If this wasn't grown from the inline copy, grow the allocated space.
         NewElts = realloc(this->BeginX, NewCapacity * TSize);
+        if (!NewElts) {
+            throw std::bad_alloc();
+        }
     }
 
     this->BeginX = NewElts;
