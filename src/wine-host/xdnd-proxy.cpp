@@ -917,9 +917,9 @@ void CALLBACK dnd_winevent_callback(HWINEVENTHOOK /*hWinEventHook*/,
                 } break;
             }
 
-            if (storage.pUnkForRelease) {
-                storage.pUnkForRelease->Release();
-            }
+            // This frees the medium itself when the plugin left that to us,
+            // and otherwise releases the object that owns it
+            ReleaseStgMedium(&storage);
         }
     }
 
