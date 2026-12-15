@@ -66,14 +66,14 @@ class Vst3ContextMenuProxyImpl : public Vst3ContextMenuProxy {
     Vst3Bridge& bridge_;
 
     /**
-     * As mentioned above, these are the targets belonging to context items
-     * prepopulated by the host. Because Bitwig doesn't assign a tag to its own
-     * context menu items all of these this map is indexed by the **item id**.
+     * The targets belonging to context menu items prepopulated by the host.
      * Calling one of these sends a message to the host to call the
-     * corresponding menu item.
+     * corresponding menu item. This has one entry for every entry in `items_`,
+     * at the same position, and that entry is a null pointer for an item added
+     * by the plugin. Tags cannot tell the two kinds apart, because Bitwig
+     * doesn't assign a tag to its own context menu items.
      */
-    std::unordered_map<int32, Steinberg::IPtr<YaContextMenuTarget>>
-        host_targets_;
+    std::vector<Steinberg::IPtr<YaContextMenuTarget>> host_targets_;
 
     /**
      * The items passed when to `addItem` calls made by the plugin. This way we

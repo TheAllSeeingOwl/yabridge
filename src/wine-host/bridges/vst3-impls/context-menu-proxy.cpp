@@ -32,17 +32,19 @@ Vst3ContextMenuProxyImpl::Vst3ContextMenuProxyImpl(
     // that case we should create proxy targets for those so the plugin can call
     // those menu items.
     const int32 num_items = static_cast<int32>(items_.size());
+    host_targets_.reserve(items_.size());
     for (int32 item_idx = 0; item_idx < num_items; item_idx++) {
         auto& item = items_[item_idx];
 
-        // NOTE: These host targets are indexed by the item's index because
-        //       Bitwig doesn't assign tags to their own menu items
-        host_targets_[item_idx] = Steinberg::owned(new YaContextMenuTargetImpl(
-            bridge, YaContextMenuTarget::ConstructArgs{
-                        .owner_instance_id = owner_instance_id(),
-                        .context_menu_id = context_menu_id(),
-                        .item_id = static_cast<int32>(item_idx),
-                        .tag = item.tag}));
+        // NOTE: The other side finds the host's item by its original index,
+        //       because Bitwig doesn't assign tags to their own menu items
+        host_targets_.emplace_back(
+            Steinberg::owned(new YaContextMenuTargetImpl(
+                bridge, YaContextMenuTarget::ConstructArgs{
+                            .owner_instance_id = owner_instance_id(),
+                            .context_menu_id = context_menu_id(),
+                            .item_id = static_cast<int32>(item_idx),
+                            .tag = item.tag})));
     }
 }
 
@@ -88,16 +90,12 @@ tresult PLUGIN_API Vst3ContextMenuProxyImpl::getItem(
     if (target) {
         // The item is either a context menu item prepopulated by the host or an
         // item created by the plugin itself
-        if (auto plugin_target = plugin_targets_.find(item.tag);
-            plugin_target != plugin_targets_.end()) {
-            *target = plugin_target->second;
+        if (host_targets_[index]) {
+            *target = host_targets_[index];
             return Steinberg::kResultOk;
-        } else if (auto proxy_target = host_targets_.find(index);
-                   // NOTE: These proxy targets are indexed by the item's index
-                   //       because Bitwig doesn't assign tags to their context
-                   //       menu items
-                   proxy_target != host_targets_.end()) {
-            *target = proxy_target->second;
+        } else if (auto plugin_target = plugin_targets_.find(item.tag);
+                   plugin_target != plugin_targets_.end()) {
+            *target = plugin_target->second;
             return Steinberg::kResultOk;
         } else {
             *target = nullptr;
@@ -131,6 +129,7 @@ Vst3ContextMenuProxyImpl::addItem(const Steinberg::Vst::IContextMenuItem& item,
 
     if (result == Steinberg::kResultOk) {
         items_.push_back(item);
+        host_targets_.emplace_back();
         plugin_targets_[item.tag] = target;
     }
 
@@ -146,19 +145,35 @@ tresult PLUGIN_API Vst3ContextMenuProxyImpl::removeItem(
                                   .item = item});
 
     if (result == Steinberg::kResultOk) {
-        items_.erase(
-            std::remove_if(
-                items_.begin(), items_.end(),
-                [&](const Steinberg::Vst::IContextMenuItem& candidate_item) {
-                    // They didn't implement `operator==` on the struct
-                    return candidate_item.tag == item.tag;
-                }),
-            items_.end());
+        // Exactly one item is removed, together with its entry in
+        // `host_targets_`. The other side removes one of the plugin's own
+        // items if the plugin added one with this tag and one of the host's
+        // items otherwise, so we look for the same kind of item here. They
+        // didn't implement `operator==` on the struct, so items are matched by
+        // their tag.
+        const bool remove_plugin_item = plugin_targets_.contains(item.tag);
+        for (size_t i = 0; i < items_.size(); i++) {
+            const bool is_plugin_item = !host_targets_[i];
+            if (items_[i].tag == item.tag &&
+                is_plugin_item == remove_plugin_item) {
+                items_.erase(items_.begin() + static_cast<ptrdiff_t>(i));
+                host_targets_.erase(host_targets_.begin() +
+                                    static_cast<ptrdiff_t>(i));
+                break;
+            }
+        }
 
-        // The target can be either a proxy target or a target added by the
-        // plugin
-        if (plugin_targets_.erase(item.tag) == 0) {
-            host_targets_.erase(item.tag);
+        // The target stays while another of the plugin's items uses the tag
+        if (remove_plugin_item) {
+            bool tag_in_use = false;
+            for (size_t i = 0; i < items_.size(); i++) {
+                tag_in_use = tag_in_use ||
+                             (items_[i].tag == item.tag && !host_targets_[i]);
+            }
+
+            if (!tag_in_use) {
+                plugin_targets_.erase(item.tag);
+            }
         }
     }
 
