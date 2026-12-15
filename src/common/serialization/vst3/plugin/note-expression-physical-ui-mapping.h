@@ -108,6 +108,7 @@ class YaNoteExpressionPhysicalUIMapping
             s.value8b(instance_id);
             s.value4b(bus_index);
             s.value2b(channel);
+            s.object(list);
         }
     };
 
