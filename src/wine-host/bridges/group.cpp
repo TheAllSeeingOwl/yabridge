@@ -18,8 +18,16 @@
 
 #include "../use-linux-asio.h"
 
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
+#include <algorithm>
+#include <chrono>
 #include <regex>
+#include <thread>
 
 #include "../../common/communication/common.h"
 #ifdef WITH_CLAP
@@ -35,6 +43,70 @@
 namespace fs = ghc::filesystem;
 
 using namespace std::literals::chrono_literals;
+
+/**
+ * Wait until a complete message written with `write_object()` can be read from
+ * a socket without blocking, so that reading it afterwards cannot stall. The
+ * group host reads host requests on the thread that also runs every plugin's
+ * GUI, and a client that connects without sending anything would otherwise
+ * freeze all of them.
+ *
+ * @param socket The socket the message is expected on.
+ * @param timeout How long to wait for the message at most.
+ * @param max_message_length Messages announcing a larger size are rejected.
+ *
+ * @throw std::runtime_error If the message did not arrive in time, if it is
+ *   too large, or if the other side closed the connection.
+ */
+static void wait_for_complete_message(
+    asio::local::stream_protocol::socket& socket,
+    std::chrono::steady_clock::duration timeout,
+    uint64_t max_message_length) {
+    const int fd = socket.native_handle();
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+
+        // This returns right away when there is anything to read or when the
+        // other side is gone
+        pollfd poll_fd{.fd = fd, .events = POLLIN, .revents = 0};
+        poll(&poll_fd, 1,
+             static_cast<int>(std::max<int64_t>(remaining.count(), 0)));
+
+        // The message is a 64-bit length followed by that many bytes, see
+        // `write_object()`
+        uint64_t message_length = 0;
+        if (recv(fd, &message_length, sizeof(message_length),
+                 MSG_PEEK | MSG_DONTWAIT) ==
+            static_cast<ssize_t>(sizeof(message_length))) {
+            if (message_length > max_message_length) {
+                throw std::runtime_error("The request is too large");
+            }
+
+            int bytes_available = 0;
+            if (ioctl(fd, FIONREAD, &bytes_available) == 0 &&
+                static_cast<uint64_t>(bytes_available) >=
+                    sizeof(message_length) + message_length) {
+                return;
+            }
+        }
+
+        if (poll_fd.revents & (POLLHUP | POLLERR | POLLNVAL)) {
+            throw std::runtime_error(
+                "The connection was closed before the request arrived");
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            throw std::runtime_error("Timed out waiting for the request");
+        }
+        if (poll_fd.revents & POLLIN) {
+            // Part of the message is there, so `poll()` no longer waits. The
+            // rest follows within microseconds unless the client is stuck.
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+}
 
 /**
  * Listen on the specified endpoint if no process is already listening there,
@@ -202,8 +274,24 @@ void GroupBridge::accept_requests() {
             // yabridge plugin will be able to tell if the plugin has caused
             // this process to crash during its initialization to prevent
             // waiting indefinitely on the sockets to be connected to.
-            const auto request = read_object<HostRequest>(socket);
-            write_object(socket, HostResponse{.pid = getpid()});
+            // A client that does not send its request, or that goes away
+            // before it has our response, only loses its own connection. This
+            // thread runs every plugin in the group, so it cannot wait for
+            // that client and it cannot let the error end the process.
+            HostRequest request;
+            try {
+                wait_for_complete_message(socket, 5s, 1 << 16);
+                read_object<HostRequest>(socket, request);
+                write_object(socket, HostResponse{.pid = getpid()});
+            } catch (const std::exception& error) {
+                logger_.log(
+                    "Error while reading a host request, dropping the "
+                    "connection:");
+                logger_.log(error.what());
+
+                accept_requests();
+                return;
+            }
 
             // The plugin has to be initiated on the IO context's thread because
             // this has to be done on the same thread that's handling messages,
@@ -321,10 +409,41 @@ asio::local::stream_protocol::acceptor create_acceptor_if_inactive(
         // If this failed, then either there is a stale socket file or another
         // process is already is already listening. In the last case we will
         // simply throw so the other process can handle the request.
-        std::ifstream open_sockets("/proc/net/unix");
         const std::string endpoint_path = endpoint.path();
+
+        // Only one process at a time gets to decide that the socket is stale.
+        // Two group hosts starting at the same moment could otherwise both
+        // find it stale, and the second one would then remove the socket the
+        // first one had just created. The lock is on the directory the socket
+        // is in, and it is released when the file descriptor is closed.
+        struct DirectoryLock {
+            explicit DirectoryLock(const std::string& directory) noexcept
+                : fd(open(directory.c_str(),
+                          O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+                if (fd >= 0) {
+                    flock(fd, LOCK_EX);
+                }
+            }
+            ~DirectoryLock() noexcept {
+                if (fd >= 0) {
+                    close(fd);
+                }
+            }
+
+            DirectoryLock(const DirectoryLock&) = delete;
+            DirectoryLock& operator=(const DirectoryLock&) = delete;
+
+            int fd;
+        };
+        const DirectoryLock lock(
+            fs::path(endpoint_path).parent_path().string());
+
+        // The path is the last field of a line. It has to match as a whole,
+        // not only as the end of some longer path.
+        std::ifstream open_sockets("/proc/net/unix");
         for (std::string line; std::getline(open_sockets, line);) {
-            if (line.size() < endpoint_path.size()) {
+            if (line.size() <= endpoint_path.size() ||
+                line[line.size() - endpoint_path.size() - 1] != ' ') {
                 continue;
             }
 
