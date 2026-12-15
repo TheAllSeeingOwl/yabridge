@@ -63,6 +63,22 @@ constexpr size_t max_midi_events = max_buffer_size;
  */
 constexpr size_t binary_buffer_size = max_blob_size;
 
+constexpr bool is_reaper_instance_name(int opcode,
+                                       int index,
+                                       native_intptr_t value) {
+    return opcode == effVendorSpecific && index == effGetEffectName &&
+           value == 0x50;
+}
+
+constexpr intptr_t reaper_instance_name_supported = 0xf00d;
+
+/**
+ * The longest instance name we pass on. REAPER shows this name in its FX list,
+ * so anything longer than this is not a name. Without a bound of its own this
+ * would scan up to the size of the largest plugin state for a terminator.
+ */
+constexpr size_t max_instance_name_size = 1024;
+
 /**
  * Update an `AEffect` object, copying values from `updated_plugin` to `plugin`.
  * This will copy all flags and regular values, leaving all pointers in `plugin`
