@@ -25,8 +25,8 @@ let
   asio = fetchFromGitHub {
     owner = "chriskohlhoff";
     repo = "asio";
-    rev = "ed6aa8a13d51dfc6c00ae453fc9fb7df5d6ea963"; # 1.34.2
-    hash = "sha256-B9tFXcmBn7n4wEdnfjw5o90fC/cG5+WMdu/K4T6Y+jI=";
+    rev = "8806a6803cde7054c3049d3666d3ec36786568c5"; # 1.38.2
+    hash = "sha256-ZPPdADK+ivwAk0gqBzyFjpRsMoZyGCq/qiKN8rMrHUk=";
   };
   bitsery = fetchFromGitHub {
     owner = "fraillt";
@@ -37,8 +37,8 @@ let
   clap = fetchFromGitHub {
     owner = "free-audio";
     repo = "clap";
-    rev = "094bb76c85366a13cc6c49292226d8608d6ae50c"; # 1.1.9
-    hash = "sha256-z2P0U2NkDK1/5oDV35jn/pTXCcspuM1y2RgZyYVVO3w=";
+    rev = "e0657772aac32bb40ab383d9bc2e342ee77aab6a"; # 1.2.11
+    hash = "sha256-4XiVsPBRBphUtHA6CGmUcut7x0L9f2uLDtdQpbXGUNg=";
   };
   function2 = fetchFromGitHub {
     owner = "Naios";
@@ -58,12 +58,32 @@ let
     rev = "30172438cee64926dc41fdd9c11fb3ba5b2ba9de"; # 3.4.0
     hash = "sha256-h5tbO0Rv2tZezY58yUbyRVpsfRjY3i+5TPkkxr6La8M=";
   };
-  vst3 = fetchFromGitHub {
-    owner = "robbert-vdh";
+  # The VST3 SDK 3.8.1 (tag v3.8.1_build_84) without the submodules yabridge
+  # does not use (VSTGUI, documentation, tutorials, CMake modules); the three
+  # it does use are at the commits that tag pins
+  vst3-sdk = fetchFromGitHub {
+    owner = "steinbergmedia";
     repo = "vst3sdk";
-    tag = "v3.7.7_build_19-patched";
-    fetchSubmodules = true;
-    hash = "sha256-LsPHPoAL21XOKmF1Wl/tvLJGzjaCLjaDAcUtDvXdXSU=";
+    rev = "3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96";
+    hash = "sha256-T6bT9AQBINafBdXNPGMQe0FBTQqRa8H1LWNKmdopNFM=";
+  };
+  vst3-base = fetchFromGitHub {
+    owner = "steinbergmedia";
+    repo = "vst3_base";
+    rev = "fcf9da0bd27a16f7f03773a3a39822f28f5c8477";
+    hash = "sha256-yLb94fx1YdM2v4F6tTkkXvyopKHosj4Fblm7q1/OlQc=";
+  };
+  vst3-pluginterfaces = fetchFromGitHub {
+    owner = "steinbergmedia";
+    repo = "vst3_pluginterfaces";
+    rev = "4f547e8e102b47de4a8b8aaf343c73b700786372";
+    hash = "sha256-Ey9+zHhsVuj9bqmBqCOQ/Ls6uwYcOzfgxxWefZJHIm0=";
+  };
+  vst3-public-sdk = fetchFromGitHub {
+    owner = "steinbergmedia";
+    repo = "vst3_public_sdk";
+    rev = "586dc5e6c8012c3e4b01c79389375cbe96bdb1da";
+    hash = "sha256-2ma79LNOMBu98EHT++eqbOR9fjaWrQnVm0qwAEs3XL4=";
   };
   ara = fetchFromGitHub {
     owner = "Celemony";
@@ -108,7 +128,11 @@ stdenv.mkDerivation {
       cp -R --no-preserve=mode,ownership ${function2} function2
       cp -R --no-preserve=mode,ownership ${ghc_filesystem} ghc_filesystem
       cp -R --no-preserve=mode,ownership ${tomlplusplus} tomlplusplus
-      cp -R --no-preserve=mode,ownership ${vst3} vst3
+      cp -R --no-preserve=mode,ownership ${vst3-sdk} vst3
+      rm -rf vst3/base vst3/pluginterfaces vst3/public.sdk
+      cp -R --no-preserve=mode,ownership ${vst3-base} vst3/base
+      cp -R --no-preserve=mode,ownership ${vst3-pluginterfaces} vst3/pluginterfaces
+      cp -R --no-preserve=mode,ownership ${vst3-public-sdk} vst3/public.sdk
       ${lib.optionalString withAra "cp -R --no-preserve=mode,ownership ${ara} ara"}
     )
   '';
@@ -132,6 +156,7 @@ stdenv.mkDerivation {
       cp packagefiles/clap/* clap
       cp packagefiles/function2/* function2
       cp packagefiles/ghc_filesystem/* ghc_filesystem
+      cp packagefiles/vst3/* vst3
       ${lib.optionalString withAra "cp packagefiles/ara/* ara"}
     )
   '';

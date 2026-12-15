@@ -150,8 +150,14 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   so the lock file no longer refers to a git revision.
 - Building with `-Dara=true` needs the ARA SDK, which is a meson subproject like
   the other dependencies.
-- The `asio` dependency has been updated to version 1.34.2. This fixes a
-  compatibility issue with newer versions of `asio`.
+- The `asio` dependency has been updated to version 1.38.2, the latest stable
+  release. This fixes a compatibility issue with newer versions of `asio`.
+- The CLAP headers have been updated to version 1.2.11. Plugins built against
+  CLAP 1.1 and 1.2 both work, and yabridge now reports CLAP 1.2.11 to hosts.
+- The VST3 SDK has been updated to version 3.8.1. Since the SDK is MIT licensed
+  from 3.8.0 on, the wrap now points to Steinberg's repository instead of a
+  fork, and the Meson build file for it lives in `subprojects/packagefiles/vst3`.
+  Cloning it with its submodules takes about 250 MB.
 - The `system-asio` build option has been removed since `asio` added
   `pkg-config` support three years ago in version 1.23.
 

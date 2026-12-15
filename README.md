@@ -868,15 +868,19 @@ the following dependencies:
 
 The following dependencies are included in the repository as a Meson wrap:
 
-- [Asio](http://think-async.com/Asio/)
+- Version 1.38.2 of [Asio](http://think-async.com/Asio/)
 - [bitsery](https://github.com/fraillt/bitsery)
 - [function2](https://github.com/Naios/function2)
 - [`ghc::filesystem`](https://github.com/gulrak/filesystem)
 - [tomlplusplus](https://github.com/marzer/tomlplusplus)
-- Version 3.7.7 of the [VST3 SDK](https://github.com/robbert-vdh/vst3sdk) with
+- Version 3.8.1 of the [VST3 SDK](https://github.com/steinbergmedia/vst3sdk) with
   some [patches](https://github.com/robbert-vdh/yabridge/blob/master/tools/patch-vst3-sdk.sh)
-  to allow Winelib compilation
-- Version 1.1.9 of the [CLAP headers](https://github.com/free-audio/clap).
+  to allow Winelib compilation. Meson clones it with all of its submodules,
+  about 250 MB, of which yabridge uses `base`, `pluginterfaces` and
+  `public.sdk`.
+- Version 1.2.11 of the [CLAP headers](https://github.com/free-audio/clap).
+- Version 2.3.0 of the [ARA SDK](https://github.com/Celemony/ARA_API), when
+  building with `-Dara=true`.
 
 The project can then be compiled with the command below. You can remove or
 change the unity size argument if building takes up too much RAM, or you can

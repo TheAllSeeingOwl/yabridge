@@ -2,7 +2,7 @@
 # subprojects. The only workaround is to only define only the necessary
 # variables there, and to then assemble the dependencies here ourselves.
 
-vst3 = subproject('vst3', version : '3.7.7')
+vst3 = subproject('vst3', version : '>=3.8.1')
 
 # Also include our normal compiler options so symbols are hidden by default
 vst3_compiler_options = compiler_options + vst3.get_variable('compiler_options')

@@ -17,4 +17,5 @@
 !/packagefiles/clap
 !/packagefiles/function2
 !/packagefiles/ghc_filesystem
+!/packagefiles/vst3
 !/function2-patch/*

@@ -1,7 +1,9 @@
 [wrap-git]
-url = https://github.com/robbert-vdh/vst3sdk.git
-# This is VST3 SDK v3.7.7_build_19 with the documentation and VSTGUI submodules
-# removed and a dummy `meson.build` file that just lists all source files
-revision = v3.7.7_build_19-patched
+url = https://github.com/steinbergmedia/vst3sdk.git
+# This is tag v3.8.1_build_84. Since 3.8.0 the SDK is MIT licensed, so instead
+# of a fork it is used as is with a Meson build file from `packagefiles/vst3`.
+# Its documentation and VSTGUI submodules are cloned as well but not used.
+revision = 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
 clone-recursive = true
 depth = 1
+patch_directory = vst3

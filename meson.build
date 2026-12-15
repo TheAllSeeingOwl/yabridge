@@ -247,7 +247,7 @@ endif
 # These are all headers-only libraries, and thus won't require separate 32-bit
 # and 64-bit versions
 
-asio_dep = dependency('asio', version : '>=1.28.0')
+asio_dep = dependency('asio', version : '>=1.38.0')
 
 if meson.version().version_compare('>=0.60')
   # Bitsery's CMake build definition is capitalized for some reason
@@ -282,7 +282,7 @@ wine_threads_dep = declare_dependency(link_args : '-lpthread')
 wine_uuid_dep = declare_dependency(link_args : '-luuid')
 
 if with_clap
-  clap_dep = dependency('clap', version : ['>=1.1.7', '<1.2'])
+  clap_dep = dependency('clap', version : ['>=1.2.0', '<2.0'])
 endif
 
 # We need to build the VST3 SDK dependencies in tree because Meson won't let us
