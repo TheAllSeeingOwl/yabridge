@@ -18,6 +18,7 @@
 
 #include "use-linux-asio.h"
 
+#include <atomic>
 #include <future>
 #include <memory>
 #include <optional>
@@ -285,8 +286,9 @@ class MainContext {
         // Try to keep a steady framerate, but add in delays to let other events
         // get handled if the GUI message handling somehow takes very long.
         events_timer_.expires_at(
-            std::max(events_timer_.expiry() + timer_interval_,
-                     std::chrono::steady_clock::now() + timer_interval_ / 4));
+            std::max(events_timer_.expiry() + timer_interval_.load(),
+                     std::chrono::steady_clock::now() +
+                         timer_interval_.load() / 4));
         events_timer_.async_wait(
             [&, handler, predicate](const std::error_code& error) {
                 if (error) {
@@ -337,8 +339,8 @@ class MainContext {
      *
      * @see update_timer_interval
      */
-    std::chrono::steady_clock::duration timer_interval_ =
-        std::chrono::milliseconds(1000) / 60;
+    std::atomic<std::chrono::steady_clock::duration> timer_interval_{
+        std::chrono::milliseconds(1000) / 60};
 
     /**
      * The IO context used for the watchdog described below.

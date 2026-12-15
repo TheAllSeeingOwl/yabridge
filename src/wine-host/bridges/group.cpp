@@ -216,7 +216,10 @@ void GroupBridge::accept_requests() {
             try {
                 // Cancel the (initial) shutdown timer, since the plugin may
                 // take longer to initialize if it is new
-                shutdown_timer_.cancel();
+                {
+                    std::lock_guard lock(shutdown_timer_mutex_);
+                    shutdown_timer_.cancel();
+                }
 
                 std::unique_ptr<HostBridge> bridge = nullptr;
                 switch (request.plugin_type) {
