@@ -3,10 +3,13 @@
 [![Automated builds](https://github.com/robbert-vdh/yabridge/workflows/Automated%20builds/badge.svg?branch=master&event=push)](https://github.com/robbert-vdh/yabridge/actions?query=workflow%3A%22Automated+builds%22+branch%3Amaster)
 [![Discord](https://img.shields.io/discord/786993304197267527.svg?label=Discord&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/pyNeweqadf)
 
-> [!CAUTION]
-> This is the only official yabridge page. If you came from a website claiming
-> to be related to yabridge, then that website was likely fake and trying to
-> spread malware.
+> [!NOTE]
+> This is a fork of [robbert-vdh/yabridge](https://github.com/robbert-vdh/yabridge),
+> the official yabridge page. It is at version 6.0.0, with ARA 2 support for
+> VST3 plugins, a long list of fixes, lower latency, newer dependencies (VST3
+> SDK 3.8.1, CLAP 1.2.11, asio 1.38.2) and a [Nix flake](#nix-flake). See the
+> [changelog](CHANGELOG.md) for what changed. The links below still point to
+> the upstream project.
 
 Yet Another way to use Windows audio plugins on Linux. Yabridge seamlessly
 supports using both 32-bit and 64-bit Windows VST2, VST3, and CLAP plugins in
@@ -38,6 +41,7 @@ while also staying easy to debug and maintain.
 - [**Performance tuning**](#performance-tuning)
   - [Environment configuration](#environment-configuration)
 - [Building](#building)
+  - [Nix flake](#nix-flake)
   - [32-bit bitbridge](#32-bit-bitbridge)
   - [32-bit libraries](#32-bit-libraries)
 - [Debugging](#debugging)
@@ -894,6 +898,29 @@ ninja -C build
 
 After you've finished building you can follow the instructions under the
 [usage](#usage) section on how to set up yabridge.
+
+### Nix flake
+
+This repository is a Nix flake with `yabridge` and `yabridgectl` packages
+(built with ARA support), an overlay, and a development shell. To use it from a
+NixOS or home-manager configuration:
+
+```nix
+# flake.nix
+inputs.yabridge.url = "github:TheAllSeeingOwl/yabridge";
+
+# a NixOS or home-manager module
+nixpkgs.overlays = [ inputs.yabridge.overlays.default ];
+environment.systemPackages = [ pkgs.yabridge pkgs.yabridgectl ];
+```
+
+The packages are also available directly as
+`packages.x86_64-linux.yabridge` and `packages.x86_64-linux.yabridgectl`.
+yabridge finds its libraries through `NIX_PROFILES`, so install both into a
+profile. The Wine that builds `yabridge-host.exe`, and that yabridge uses when
+`WINELOADER` is not set, is nixpkgs' `wineWow64Packages.yabridge`. To use
+another one, set `WINELOADER` or override the package:
+`pkgs.yabridge.override { wine = ...; }`.
 
 ### 32-bit bitbridge
 
