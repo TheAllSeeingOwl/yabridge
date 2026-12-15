@@ -311,8 +311,8 @@ void ClapBridge::run() {
                 -> clap::plugin::Activate::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get()]() {
+                return do_mutual_recursion_on_gui_thread(
+                    [&, plugin = instance.plugin.get()]() {
                         const bool result = plugin->activate(
                             plugin, request.sample_rate,
                             request.min_frames_count, request.max_frames_count);
@@ -326,20 +326,18 @@ void ClapBridge::run() {
                             .result = result,
                             .updated_audio_buffers_config =
                                 std::move(updated_audio_buffers_config)};
-                    })
-                    .get();
+                    });
             },
             [&](clap::plugin::Deactivate& request)
                 -> clap::plugin::Deactivate::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get()]() {
+                return do_mutual_recursion_on_gui_thread(
+                    [&, plugin = instance.plugin.get()]() {
                         plugin->deactivate(plugin);
 
                         return Ack{};
-                    })
-                    .get();
+                    });
             },
             [&](const clap::ext::audio_ports::plugin::Count& request)
                 -> clap::ext::audio_ports::plugin::Count::Response {
@@ -396,15 +394,13 @@ void ClapBridge::run() {
                 -> clap::ext::audio_ports_config::plugin::Select::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context(
+                return do_mutual_recursion_on_gui_thread(
                         [&, plugin = instance.plugin.get(),
                          audio_ports_config =
                              instance.extensions.audio_ports_config]() {
                             return audio_ports_config->select(
                                 plugin, request.config_id);
-                        })
-                    .get();
+                        });
             },
             [&](const clap::ext::gui::plugin::IsApiSupported& request)
                 -> clap::ext::gui::plugin::IsApiSupported::Response {
@@ -810,21 +806,20 @@ void ClapBridge::run() {
                         const auto& [instance, _] =
                             get_instance(request.instance_id);
 
-                        return main_context_
-                            .run_in_context([&, plugin = instance.plugin.get(),
+                        return do_mutual_recursion_on_gui_thread(
+                            [&, plugin = instance.plugin.get(),
                                              render =
                                                  instance.extensions.render]() {
                                 return render->has_hard_realtime_requirement(
                                     plugin);
-                            })
-                            .get();
+                            });
                     },
             [&](clap::ext::render::plugin::Set& request)
                 -> clap::ext::render::plugin::Set::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get(),
+                return do_mutual_recursion_on_gui_thread(
+                    [&, plugin = instance.plugin.get(),
                                      render = instance.extensions.render,
                                      &render_mode = instance.render_mode]() {
                         if (render->set(plugin, request.mode)) {
@@ -835,15 +830,14 @@ void ClapBridge::run() {
                         } else {
                             return false;
                         }
-                    })
-                    .get();
+                    });
             },
             [&](clap::ext::state::plugin::Save& request)
                 -> clap::ext::state::plugin::Save::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get(),
+                return do_mutual_recursion_on_gui_thread(
+                    [&, plugin = instance.plugin.get(),
                                      state = instance.extensions.state]() {
                         clap::stream::Stream stream{};
                         if (state->save(plugin, stream.ostream())) {
@@ -853,26 +847,24 @@ void ClapBridge::run() {
                             return clap::ext::state::plugin::SaveResponse{
                                 .result = std::nullopt};
                         }
-                    })
-                    .get();
+                    });
             },
             [&](clap::ext::state::plugin::Load& request)
                 -> clap::ext::state::plugin::Load::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get(),
+                return do_mutual_recursion_on_gui_thread(
+                    [&, plugin = instance.plugin.get(),
                                      state = instance.extensions.state]() {
                         return state->load(plugin, request.stream.istream());
-                    })
-                    .get();
+                    });
             },
             [&](clap::ext::voice_info::plugin::Get& request)
                 -> clap::ext::voice_info::plugin::Get::Response {
                 const auto& [instance, _] = get_instance(request.instance_id);
 
-                return main_context_
-                    .run_in_context([&, plugin = instance.plugin.get(),
+                return do_mutual_recursion_on_gui_thread(
+                    [&, plugin = instance.plugin.get(),
                                      voice_info =
                                          instance.extensions.voice_info]() {
                         clap_voice_info_t info{};
@@ -883,8 +875,7 @@ void ClapBridge::run() {
                             return clap::ext::voice_info::plugin::GetResponse{
                                 .result = std::nullopt};
                         }
-                    })
-                    .get();
+                    });
             },
         });
 }
