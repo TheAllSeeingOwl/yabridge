@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <mutex>
 #include <atomic>
 #include <map>
 
@@ -310,6 +311,24 @@ class Vst3PluginProxyImpl : public Vst3PluginProxy {
      * callback on a component handler proxy object, we'll pass the call through
      * to this object.
      */
+    /**
+     * Guards the host's handler objects below. The host replaces or clears them
+     * in `setComponentHandler()` on its own thread while callbacks from the
+     * plugin use them on another one.
+     */
+    std::mutex host_objects_mutex_;
+
+    /**
+     * Get our own reference to one of the host's handler objects for the
+     * duration of a callback, so the object stays alive even when the host
+     * clears the handler while the callback is running.
+     */
+    template <typename Ptr>
+    Ptr copy_host_object(const Ptr& ptr) {
+        std::lock_guard lock(host_objects_mutex_);
+        return ptr;
+    }
+
     Steinberg::IPtr<Steinberg::Vst::IComponentHandler> component_handler_;
 
     /**

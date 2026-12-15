@@ -820,6 +820,7 @@ tresult PLUGIN_API Vst3PluginProxyImpl::setComponentHandler(
     if (handler) {
         // We'll store the pointer for when the plugin later makes a callback to
         // this component handler
+        std::unique_lock lock(host_objects_mutex_);
         component_handler_ = handler;
 
         // Automatically converted smart pointers for when the plugin performs a
@@ -830,6 +831,7 @@ tresult PLUGIN_API Vst3PluginProxyImpl::setComponentHandler(
         progress_ = component_handler_;
         unit_handler_ = component_handler_;
         unit_handler_2_ = component_handler_;
+        lock.unlock();
 
         return bridge_.send_message(YaEditController::SetComponentHandler{
             .instance_id = instance_id(),
@@ -837,6 +839,7 @@ tresult PLUGIN_API Vst3PluginProxyImpl::setComponentHandler(
                 Vst3ComponentHandlerProxy::ConstructArgs(component_handler_,
                                                          instance_id())});
     } else {
+        std::unique_lock lock(host_objects_mutex_);
         component_handler_ = nullptr;
 
         component_handler_2_ = nullptr;
@@ -845,6 +848,7 @@ tresult PLUGIN_API Vst3PluginProxyImpl::setComponentHandler(
         progress_ = nullptr;
         unit_handler_ = nullptr;
         unit_handler_2_ = nullptr;
+        lock.unlock();
 
         return bridge_.send_message(YaEditController::SetComponentHandler{
             .instance_id = instance_id(),

@@ -96,7 +96,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.component_handler_).beginEdit(
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_)).beginEdit(
                         request.id);
                 },
                 [&](const YaComponentHandler::PerformEdit& request)
@@ -104,7 +104,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.component_handler_).performEdit(
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_)).performEdit(
                         request.id, request.value_normalized);
                 },
                 [&](const YaComponentHandler::EndEdit& request)
@@ -112,7 +112,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.component_handler_).endEdit(request.id);
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_)).endEdit(request.id);
                 },
                 [&](const YaComponentHandler::RestartComponent& request)
                     -> YaComponentHandler::RestartComponent::Response {
@@ -123,7 +123,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     // of our caches whenever a plugin requests a restart
                     proxy_object.clear_caches();
 
-                    return required_host_object(proxy_object.component_handler_).restartComponent(
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_)).restartComponent(
                         request.flags);
                 },
                 [&](const YaComponentHandler2::SetDirty& request)
@@ -131,7 +131,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.component_handler_2_).setDirty(
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_2_)).setDirty(
                         request.state);
                 },
                 [&](const YaComponentHandler2::RequestOpenEditor& request)
@@ -139,7 +139,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.component_handler_2_).requestOpenEditor(
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_2_)).requestOpenEditor(
                         request.name.c_str());
                 },
                 [&](const YaComponentHandler2::StartGroupEdit& request)
@@ -147,14 +147,14 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.component_handler_2_).startGroupEdit();
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_2_)).startGroupEdit();
                 },
                 [&](const YaComponentHandler2::FinishGroupEdit& request)
                     -> YaComponentHandler2::FinishGroupEdit::Response {
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.component_handler_2_).finishGroupEdit();
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_2_)).finishGroupEdit();
                 },
                 [&](const YaComponentHandler3::CreateContextMenu& request)
                     -> YaComponentHandler3::CreateContextMenu::Response {
@@ -176,7 +176,8 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     Steinberg::IPtr<Steinberg::Vst::IContextMenu> context_menu =
                         Steinberg::owned(
                             required_host_object(
-                                proxy_object.component_handler_3_)
+                                proxy_object.copy_host_object(
+                                    proxy_object.component_handler_3_))
                                 .createContextMenu(plug_view,
                                                     request.param_id
                                                         ? &*request.param_id
@@ -204,8 +205,9 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                                                  request.owner_instance_id);
 
                                          return required_host_object(
-                                                    proxy_object
-                                                 .component_handler_bus_activation_)
+                                                    proxy_object.copy_host_object(
+                                                        proxy_object
+                                                            .component_handler_bus_activation_))
                                              .requestBusActivation(
                                                  request.type, request.dir,
                                                  request.index, request.state);
@@ -392,7 +394,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                         get_proxy(request.owner_instance_id);
 
                     Steinberg::Vst::IProgress::ID out_id;
-                    const tresult result = required_host_object(proxy_object.progress_).start(
+                    const tresult result = required_host_object(proxy_object.copy_host_object(proxy_object.progress_)).start(
                         request.type,
                         request.optional_description
                             ? u16string_to_tchar_pointer(
@@ -408,7 +410,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.progress_).update(request.id,
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.progress_)).update(request.id,
                                                           request.norm_value);
                 },
                 [&](const YaProgress::Finish& request)
@@ -416,14 +418,14 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.progress_).finish(request.id);
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.progress_)).finish(request.id);
                 },
                 [&](const YaUnitHandler::NotifyUnitSelection& request)
                     -> YaUnitHandler::NotifyUnitSelection::Response {
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.unit_handler_).notifyUnitSelection(
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.unit_handler_)).notifyUnitSelection(
                         request.unit_id);
                 },
                 [&](const YaUnitHandler::NotifyProgramListChange& request)
@@ -431,7 +433,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.unit_handler_).notifyProgramListChange(
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.unit_handler_)).notifyProgramListChange(
                         request.list_id, request.program_index);
                 },
                 [&](const YaUnitHandler2::NotifyUnitByBusChange& request)
@@ -439,7 +441,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     const auto& [proxy_object, _] =
                         get_proxy(request.owner_instance_id);
 
-                    return required_host_object(proxy_object.unit_handler_2_)
+                    return required_host_object(proxy_object.copy_host_object(proxy_object.unit_handler_2_))
                         .notifyUnitByBusChange();
                 },
             });
