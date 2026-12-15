@@ -1,22 +1,5 @@
 {
   "nodes": {
-    "ara-api": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1762430266,
-        "narHash": "sha256-oyKfVUMHB4GVqbZi8YblhgQfrfmVKQJ4LeffON793ns=",
-        "owner": "Celemony",
-        "repo": "ARA_API",
-        "rev": "65ec5c43b943a48cb5446f448a0492db6af8534b",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Celemony",
-        "repo": "ARA_API",
-        "rev": "65ec5c43b943a48cb5446f448a0492db6af8534b",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1796840808,
@@ -35,7 +18,6 @@
     },
     "root": {
       "inputs": {
-        "ara-api": "ara-api",
         "nixpkgs": "nixpkgs"
       }
     }
