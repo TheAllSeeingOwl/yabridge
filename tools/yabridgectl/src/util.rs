@@ -188,15 +188,28 @@ pub fn get_file_type(path: PathBuf) -> Option<NativeFile> {
     }
 }
 
-/// Get the architecture (either 64-bit or 32-bit) of the default Wine prefix in `~/.wine`. Defaults
-/// to 64-bit if `~/.wine` doesn't exist or if the prefix is invalid.
-pub fn get_default_wine_prefix_arch() -> LibArchitecture {
-    let wine_system_reg_path = PathBuf::from(env::var("HOME").expect("$HOME is not set"))
-        .join(".wine")
-        .join("system.reg");
+/// The Wine prefix that holds the plugins in `plugin_dirs`, found the same way yabridge finds a
+/// plugin's prefix: the closest parent directory with a `dosdevices` directory in it. With plugins
+/// in several prefixes this is the first one found. Without any, this is `$WINEPREFIX`, or
+/// `~/.wine` if that is not set either. Returns `None` if `$HOME` is not set and nothing else
+/// applies.
+pub fn plugin_wine_prefix(plugin_dirs: &[PathBuf]) -> Option<PathBuf> {
+    plugin_dirs
+        .iter()
+        .find_map(|directory| {
+            directory
+                .ancestors()
+                .find(|ancestor| ancestor.join("dosdevices").is_dir())
+                .map(Path::to_path_buf)
+        })
+        .or_else(|| env::var_os("WINEPREFIX").map(PathBuf::from))
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".wine")))
+}
 
-    // Fall back to 64-bit if the prefix doesn't exist
-    let wine_system_reg = match fs::File::open(wine_system_reg_path) {
+/// Whether a Wine prefix was created with `WINEARCH=win32`, read from its `system.reg`. A prefix
+/// that does not exist yet will be 64-bit.
+pub fn get_wine_prefix_arch(prefix: &Path) -> LibArchitecture {
+    let wine_system_reg = match fs::File::open(prefix.join("system.reg")) {
         Ok(file) => file,
         _ => return LibArchitecture::Lib64,
     };
@@ -213,6 +226,50 @@ pub fn get_default_wine_prefix_arch() -> LibArchitecture {
     }
 
     LibArchitecture::Lib64
+}
+
+/// Run a command with its standard input and output closed and wait for it to exit, for at most
+/// `timeout`. Returns its standard error output, or `None` if it was killed for taking too long.
+/// Wine can leave a `wineserver` behind that keeps the error output open after the command itself
+/// exited, so the output is only waited for until the deadline as well.
+fn stderr_with_timeout(command: &mut Command, timeout: Duration) -> std::io::Result<Option<Vec<u8>>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + timeout;
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut output = Vec::new();
+            let _ = stderr.read_to_end(&mut output);
+            let _ = sender.send(output);
+        });
+    }
+
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+
+        if Instant::now() >= deadline {
+            // The process may have exited in the meantime, in which case these fail harmlessly
+            let _ = child.kill();
+            let _ = child.wait();
+
+            return Ok(None);
+        }
+
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    Ok(Some(
+        receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_default(),
+    ))
 }
 
 /// Hash the conetnts of a file as an `i64` using Rust's built in hasher. Collisions are not a big
@@ -497,9 +554,16 @@ pub fn verify_wine_setup(config: &mut Config) -> Result<()> {
         return Ok(());
     }
 
-    // It could be that the default Wine prefix was created with `WINEARCH=win32` set. In that case
-    // we should run the 32-bit `yabridge-host.exe` since the 64-bit verison won't be able to run.
-    let host_binary_path = match get_default_wine_prefix_arch() {
+    // The check runs in a prefix that holds plugins, since running it creates or updates the prefix
+    // it runs in. Running it in `~/.wine` used to create that prefix even when every plugin lives in
+    // another one. If that prefix was created with `WINEARCH=win32`, only the 32-bit
+    // `yabridge-host.exe` can run in it.
+    let plugin_dirs: Vec<PathBuf> = config.plugin_dirs.iter().cloned().collect();
+    let prefix = plugin_wine_prefix(&plugin_dirs);
+    let prefix_arch = prefix
+        .as_deref()
+        .map_or(LibArchitecture::Lib64, get_wine_prefix_arch);
+    let host_binary_path = match prefix_arch {
         LibArchitecture::Lib32 => files
             .yabridge_host_32_exe
             .with_context(|| format!("Could not find '{}'", YABRIDGE_HOST_32_EXE_NAME)),
@@ -508,10 +572,28 @@ pub fn verify_wine_setup(config: &mut Config) -> Result<()> {
             .with_context(|| format!("Could not find '{}'", YABRIDGE_HOST_EXE_NAME)),
     }?;
 
-    let output = Command::new(&host_binary_path)
-        .output()
-        .with_context(|| format!("Could not run '{}'", host_binary_path.display()))?;
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // Updating a prefix for a new Wine version can take a while, but not this long
+    const WINE_CHECK_TIMEOUT: Duration = Duration::from_secs(120);
+    let mut command = Command::new(&host_binary_path);
+    if let Some(prefix) = &prefix {
+        command.env("WINEPREFIX", prefix);
+    }
+    let Some(stderr) = stderr_with_timeout(&mut command, WINE_CHECK_TIMEOUT)
+        .with_context(|| format!("Could not run '{}'", host_binary_path.display()))?
+    else {
+        // Not remembered as working, so this is tried again on the next sync
+        eprintln!(
+            "\n{}",
+            wrap(&format!(
+                "Warning: '{}' did not finish within {} seconds, so yabridgectl could not check \
+                 whether this version of Wine works with yabridge.",
+                host_binary_path.display(),
+                WINE_CHECK_TIMEOUT.as_secs()
+            ))
+        );
+        return Ok(());
+    };
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
 
     // There are three scenarios here:
     // - Either everything is fine and we'll see the usage string being printed
