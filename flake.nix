@@ -20,6 +20,13 @@
         version = "${old.version}-fixes";
         src = self;
         patches = withoutUpstreamedPatches old.patches;
+
+        # nixpkgs configures meson with `--buildtype=plain`, which leaves the
+        # optimization level to the compiler wrapper's `-O2`. Upstream builds
+        # and ships yabridge with `--buildtype=release`, which is `-O3`. The
+        # flag is passed on the command line, so a default in `meson.build`
+        # would not change it.
+        mesonBuildType = "release";
       });
 
       # The nixpkgs recipe expects the 5.1.1 layout, where yabridgectl had its
