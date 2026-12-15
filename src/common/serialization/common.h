@@ -62,7 +62,19 @@ constexpr size_t max_sysex_size = 1 << 24;
  * disagree about a message would otherwise misread each other's data without
  * noticing.
  */
-constexpr int yabridge_protocol_version = 2;
+constexpr int yabridge_protocol_base_version = 3;
+
+/**
+ * The version the two sides compare. A build with ARA support has more
+ * messages and more fields in some existing ones than a build without, so the
+ * two kinds must not be paired either.
+ */
+#ifdef WITH_ARA
+constexpr int yabridge_protocol_version =
+    yabridge_protocol_base_version + 1000;
+#else
+constexpr int yabridge_protocol_version = yabridge_protocol_base_version;
+#endif
 
 /**
  * Separates the yabridge version from the protocol version in the string the
