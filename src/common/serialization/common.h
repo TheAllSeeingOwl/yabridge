@@ -20,6 +20,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <string>
 #include <type_traits>
 
 #include "../configuration.h"
@@ -51,6 +53,60 @@ constexpr size_t max_blob_size = 0x3fffffff;
  * `max_blob_size`. Larger events are dropped where they come in.
  */
 constexpr size_t max_sysex_size = 1 << 24;
+
+/**
+ * The version of the protocol the plugin and the Wine plugin host speak. This
+ * has to be increased with every change to a message that gets sent over the
+ * sockets, including a change to the fields of a struct some message contains.
+ * The two sides only read the bytes they expect, so a plugin and a host that
+ * disagree about a message would otherwise misread each other's data without
+ * noticing.
+ */
+constexpr int yabridge_protocol_version = 1;
+
+/**
+ * Separates the yabridge version from the protocol version in the string the
+ * Wine plugin host announces itself with, see `make_host_version()`.
+ */
+constexpr char protocol_version_separator[] = " protocol ";
+
+/**
+ * The string the Wine plugin host announces itself with: its version followed
+ * by the version of the protocol it speaks. Both travel in the one string that
+ * has always been sent, so the handshake itself reads the same for every
+ * version on either side.
+ */
+inline std::string make_host_version(const std::string& version) {
+    return version + protocol_version_separator +
+           std::to_string(yabridge_protocol_version);
+}
+
+/**
+ * Get the protocol version from a string made by `make_host_version()`. Returns
+ * 0, which no version of the protocol uses, for a host that is too old to
+ * announce one.
+ */
+inline int parse_protocol_version(const std::string& host_version) noexcept {
+    const size_t separator_pos = host_version.rfind(protocol_version_separator);
+    if (separator_pos == std::string::npos) {
+        return 0;
+    }
+
+    try {
+        return std::stoi(host_version.substr(
+            separator_pos + sizeof(protocol_version_separator) - 1));
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
+
+/**
+ * Get the yabridge version from a string made by `make_host_version()`.
+ */
+inline std::string strip_protocol_version(const std::string& host_version) {
+    return host_version.substr(0,
+                               host_version.rfind(protocol_version_separator));
+}
 
 /**
  * Whether a request's default-constructed response can safely be sent when

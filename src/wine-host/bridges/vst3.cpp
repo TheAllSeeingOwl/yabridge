@@ -105,7 +105,9 @@ Vst3Bridge::Vst3Bridge(MainContext& main_context,
     // Fetch this instance's configuration from the plugin to finish the setup
     // process
     config_ = sockets_.plugin_host_callback_.send_message(
-        WantsConfiguration{.host_version = yabridge_git_version}, std::nullopt);
+        WantsConfiguration{.host_version =
+                               make_host_version(yabridge_git_version)},
+        std::nullopt);
 
     // Allow this plugin to configure the main context's tick rate
     main_context.update_timer_interval(config_.event_loop_interval());

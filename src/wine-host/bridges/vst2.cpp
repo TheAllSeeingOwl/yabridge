@@ -223,7 +223,8 @@ Vst2Bridge::Vst2Bridge(MainContext& main_context,
     sockets_.host_plugin_control_.send(
         Vst2EventResult{.return_value = 0,
                         .payload = *plugin_,
-                        .value_payload = yabridge_git_version});
+                        .value_payload =
+                            make_host_version(yabridge_git_version)});
 
     // After sending the AEffect struct we'll receive this instance's
     // configuration as a response

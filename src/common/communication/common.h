@@ -192,6 +192,17 @@ inline T& read_object(Socket& socket,
     asio::read(socket, asio::buffer(message_length),
                asio::transfer_exactly(sizeof(message_length)));
 
+    // No message is larger than the largest blob we send plus some room for
+    // the rest of the message. A length above that means the two sides are out
+    // of sync, and trying to allocate it would at best fail.
+    constexpr uint64_t max_message_length =
+        static_cast<uint64_t>(max_blob_size) + (64 << 20);
+    if (message_length[0] > max_message_length) [[unlikely]] {
+        throw std::runtime_error(
+            "Received a message with an impossible length in call: " +
+            std::string(__PRETTY_FUNCTION__));
+    }
+
     // Make sure the buffer is large enough
     const size_t size = message_length[0];
     buffer.resize(size);

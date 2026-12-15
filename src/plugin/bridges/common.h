@@ -540,7 +540,38 @@ class PluginBridge {
      * plugin and the host are out of sync.
      */
     void warn_on_version_mismatch(const std::string& host_version) {
-        if (host_version != yabridge_git_version) {
+        // A host that speaks another version of the protocol would misread our
+        // messages and we would misread its messages, with results ranging
+        // from wrong parameter values to writes through garbage pointers.
+        // Nothing can be bridged in that situation, so the plugin gets
+        // disabled the same way it does when the host has died.
+        if (parse_protocol_version(host_version) !=
+            yabridge_protocol_version) {
+            generic_logger_.log("");
+            generic_logger_.log(
+                "ERROR: The Wine plugin host speaks a different version of");
+            generic_logger_.log(
+                "       yabridge's protocol than this plugin. Check the lines");
+            generic_logger_.log(
+                "       above to see which yabridge library and host are being");
+            generic_logger_.log(
+                "       loaded, and try rerunning 'yabridgectl sync'.");
+            generic_logger_.log("");
+
+            send_notification(
+                "Incompatible yabridge versions",
+                "The yabridge library and the Wine plugin host that were "
+                "loaded do not belong together. Check the logs to see which "
+                "ones are being loaded, and try rerunning 'yabridgectl sync'.",
+                info_.native_library_path_);
+
+            mark_host_died("the Wine plugin host speaks a different version "
+                           "of yabridge's protocol",
+                           false);
+            return;
+        }
+
+        if (strip_protocol_version(host_version) != yabridge_git_version) {
             generic_logger_.log(
                 "WARNING: The host application's version does not match");
             generic_logger_.log(
