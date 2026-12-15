@@ -22,9 +22,8 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
     : PluginBridge(
           PluginType::clap,
           plugin_path,
-          [](asio::io_context& io_context, const PluginInfo& info) {
+          [](asio::io_context&, const PluginInfo& info) {
               return ClapSockets<std::jthread>(
-                  io_context,
                   generate_endpoint_base(info.native_library_path_.filename()
                                              .replace_extension("")
                                              .string()),

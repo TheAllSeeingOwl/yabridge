@@ -336,8 +336,6 @@ class Vst2Sockets final : public Sockets {
      * Sets up the sockets using the specified base directory. The sockets won't
      * be active until `connect()` gets called.
      *
-     * @param io_context The IO context the sockets should be bound to. Relevant
-     *   when doing asynchronous operations.
      * @param endpoint_base_dir The base directory that will be used for the
      *   Unix domain sockets.
      * @param listen If `true`, start listening on the sockets. Incoming
@@ -346,28 +344,27 @@ class Vst2Sockets final : public Sockets {
      *
      * @see Vst2Sockets::connect
      */
-    Vst2Sockets(asio::io_context& io_context,
-                const ghc::filesystem::path& endpoint_base_dir,
+    Vst2Sockets(const ghc::filesystem::path& endpoint_base_dir,
                 bool listen)
         : Sockets(endpoint_base_dir),
           host_plugin_dispatch_(
-              io_context,
+              sync_context_,
               (base_dir_ / "host_plugin_dispatch.sock").string(),
               listen),
           plugin_host_callback_(
-              io_context,
+              sync_context_,
               (base_dir_ / "plugin_host_callback.sock").string(),
               listen),
           host_plugin_parameters_(
-              io_context,
+              sync_context_,
               (base_dir_ / "host_plugin_parameters.sock").string(),
               listen),
           host_plugin_process_replacing_(
-              io_context,
+              sync_context_,
               (base_dir_ / "host_plugin_process_replacing.sock").string(),
               listen),
           host_plugin_control_(
-              io_context,
+              sync_context_,
               (base_dir_ / "host_plugin_control.sock").string(),
               listen) {}
 

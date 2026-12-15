@@ -92,7 +92,7 @@ ClapBridge::ClapBridge(MainContext& main_context,
                        GetProcAddress(plugin_handle_.get(), "clap_entry"))
                  : nullptr,
              [](clap_plugin_entry_t* entry) { entry->deinit(); }),
-      sockets_(main_context.context_, endpoint_base_dir, false) {
+      sockets_(endpoint_base_dir, false) {
     if (!plugin_handle_) {
         throw std::runtime_error(
             "Could not load the Windows .clap (.dll) file at '" +

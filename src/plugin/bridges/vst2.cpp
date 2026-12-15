@@ -40,9 +40,8 @@ Vst2PluginBridge::Vst2PluginBridge(const ghc::filesystem::path& plugin_path,
     : PluginBridge(
           PluginType::vst2,
           plugin_path,
-          [](asio::io_context& io_context, const PluginInfo& info) {
+          [](asio::io_context&, const PluginInfo& info) {
               return Vst2Sockets<std::jthread>(
-                  io_context,
                   generate_endpoint_base(info.native_library_path_.filename()
                                              .replace_extension("")
                                              .string()),

@@ -52,8 +52,6 @@ class Vst3Sockets final : public Sockets {
      * Sets up the sockets using the specified base directory. The sockets won't
      * be active until `connect()` gets called.
      *
-     * @param io_context The IO context the sockets should be bound to. Relevant
-     *   when doing asynchronous operations.
      * @param endpoint_base_dir The base directory that will be used for the
      *   Unix domain sockets.
      * @param listen If `true`, start listening on the sockets. Incoming
@@ -62,19 +60,18 @@ class Vst3Sockets final : public Sockets {
      *
      * @see Vst3Sockets::connect
      */
-    Vst3Sockets(asio::io_context& io_context,
-                const ghc::filesystem::path& endpoint_base_dir,
+    Vst3Sockets(const ghc::filesystem::path& endpoint_base_dir,
                 bool listen)
         : Sockets(endpoint_base_dir),
           host_plugin_control_(
-              io_context,
+              sync_context_,
               (base_dir_ / "host_plugin_control.sock").string(),
               listen),
           plugin_host_callback_(
-              io_context,
+              sync_context_,
               (base_dir_ / "plugin_host_callback.sock").string(),
               listen),
-          io_context_(io_context) {}
+          io_context_(sync_context_) {}
 
     // NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
     ~Vst3Sockets() noexcept override { close(); }

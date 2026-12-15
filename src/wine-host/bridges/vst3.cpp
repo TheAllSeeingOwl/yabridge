@@ -107,7 +107,7 @@ Vst3Bridge::Vst3Bridge(MainContext& main_context,
                        pid_t parent_pid)
     : HostBridge(main_context, plugin_dll_path, parent_pid),
       logger_(generic_logger_),
-      sockets_(main_context.context_, endpoint_base_dir, false) {
+      sockets_(endpoint_base_dir, false) {
     std::string error;
     module_ = VST3::Hosting::Win32Module::create(plugin_dll_path, error);
     if (!module_) {

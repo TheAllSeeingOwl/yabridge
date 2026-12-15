@@ -376,6 +376,21 @@ class Sockets {
      * below are files within this directory.
      */
     const ghc::filesystem::path base_dir_;
+
+   protected:
+    /**
+     * The IO context all of these sockets are bound to. Nothing ever runs it.
+     * The sockets are only used with blocking calls, but Asio still registers
+     * every socket with the event loop of its IO context. When another thread
+     * runs that loop, every message that arrives on any of the sockets wakes
+     * that thread up for nothing: the GUI thread on the Wine side, and the
+     * thread that reads the Wine host's output on the plugin side. With audio
+     * that is one wakeup per processing cycle per plugin instance.
+     *
+     * Base classes are constructed before the members of derived classes and
+     * destroyed after them, so this outlives every socket.
+     */
+    asio::io_context sync_context_;
 };
 
 /**
