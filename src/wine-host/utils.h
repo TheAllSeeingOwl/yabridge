@@ -21,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <future>
 #include <memory>
 #include <optional>
@@ -289,6 +290,19 @@ class MainContext {
         std::packaged_task<Result()> call_fn(std::forward<F>(fn));
         std::future<Result> result = call_fn.get_future();
         asio::dispatch(ara_context_, std::move(call_fn));
+
+        // Have the GUI thread pick the call up right away. The timer started
+        // in `run()` only fires every 20 ms, and only once the GUI thread
+        // dispatches window messages again. A host makes one of these calls
+        // for every audio source, region and property change, so waiting for
+        // the timer each time made loading a project take that long per call.
+        // The task also runs when the plugin sits in a modal loop. If it
+        // cannot be posted, the timer still picks the call up.
+        try {
+            post_gui_task([this]() { poll_ara_context(); });
+        } catch (const std::exception&) {
+        }
+
         return result;
     }
 
