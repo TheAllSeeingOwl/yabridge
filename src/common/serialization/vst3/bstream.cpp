@@ -231,8 +231,12 @@ tresult PLUGIN_API YaBStream::seek(int64 pos, int32 mode, int64* result) {
             break;
     }
 
-    seek_position_ = std::clamp(seek_position_, static_cast<int64_t>(0),
-                                static_cast<int64_t>(buffer_.size()));
+    // Seeking past the end is allowed, like in the SDK's own memory stream. A
+    // write there extends the stream, and a read there returns nothing. Some
+    // plugins write their data first and a header in front of it afterwards.
+    seek_position_ =
+        std::clamp(seek_position_, static_cast<int64_t>(0),
+                   static_cast<int64_t>(max_vector_stream_size));
     if (result) {
         *result = static_cast<int64>(seek_position_);
     }
