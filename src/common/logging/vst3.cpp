@@ -445,6 +445,16 @@ bool Vst3Logger::log_request(
 
 bool Vst3Logger::log_request(
     bool is_host_plugin,
+    const YaMidiMapping::GetMidiControllerAssignments& request) {
+    return log_request_base(is_host_plugin, [&](auto& message) {
+        message << request.instance_id
+                << ": IMidiMapping::getMidiControllerAssignment(busIndex = "
+                << request.bus_index << ", ..., &id) (batched)";
+    });
+}
+
+bool Vst3Logger::log_request(
+    bool is_host_plugin,
     const YaNoteExpressionController::GetNoteExpressionCount& request) {
     return log_request_base(is_host_plugin, [&](auto& message) {
         message
@@ -1535,6 +1545,15 @@ void Vst3Logger::log_response(
         if (response.result == Steinberg::kResultOk) {
             message << ", " << response.id;
         }
+    });
+}
+
+void Vst3Logger::log_response(
+    bool is_host_plugin,
+    const YaMidiMapping::GetMidiControllerAssignmentsResponse& response) {
+    log_response_base(is_host_plugin, [&](auto& message) {
+        message << "<ParamID> for " << response.assignments.size()
+                << " controllers";
     });
 }
 

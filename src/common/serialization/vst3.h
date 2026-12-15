@@ -94,6 +94,7 @@ using Vst3ControlRequest =
                  YaKeyswitchController::GetKeyswitchInfo,
                  YaMidiLearn::OnLiveMIDIControllerInput,
                  YaMidiMapping::GetMidiControllerAssignment,
+                 YaMidiMapping::GetMidiControllerAssignments,
                  YaNoteExpressionController::GetNoteExpressionCount,
                  YaNoteExpressionController::GetNoteExpressionInfo,
                  YaNoteExpressionController::GetNoteExpressionStringByValue,

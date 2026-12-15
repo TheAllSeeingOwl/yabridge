@@ -134,6 +134,7 @@ void Vst3PluginProxyImpl::clear_caches() noexcept {
 
     std::lock_guard lock(function_result_cache_mutex_);
     function_result_cache_ = FunctionResultCache{};
+    function_result_cache_generation_ += 1;
 }
 
 tresult PLUGIN_API Vst3PluginProxyImpl::setAudioPresentationLatencySamples(
@@ -983,6 +984,61 @@ tresult PLUGIN_API Vst3PluginProxyImpl::getMidiControllerAssignment(
     int16 channel,
     Steinberg::Vst::CtrlNumber midiControllerNumber,
     Steinberg::Vst::ParamID& id /*out*/) {
+    // REAPER asks for every controller on every channel, one call at a time,
+    // whenever a track with an instrument on it gets selected. All of them are
+    // fetched in a single round trip and then used for a short while. See
+    // `FunctionResultCache::midi_controller_assignments`.
+    if (channel >= 0 && channel < batched_channels &&
+        midiControllerNumber >= 0 &&
+        midiControllerNumber < batched_controllers) {
+        const size_t index =
+            static_cast<size_t>(channel) *
+                static_cast<size_t>(batched_controllers) +
+            static_cast<size_t>(midiControllerNumber);
+        const auto now = std::chrono::steady_clock::now();
+
+        size_t cache_generation;
+        {
+            std::lock_guard lock(function_result_cache_mutex_);
+            const auto& cached =
+                function_result_cache_.midi_controller_assignments;
+            if (cached.bus_index == busIndex &&
+                index < cached.assignments.size() &&
+                now - cached.fetched_at <
+                    midi_controller_assignment_cache_lifetime) {
+                id = cached.assignments[index].id;
+
+                return cached.assignments[index].result;
+            }
+
+            cache_generation = function_result_cache_generation_;
+        }
+
+        // The mutex is not held while we wait, see
+        // `maybe_query_parameter_info()`
+        GetMidiControllerAssignmentsResponse batched_response =
+            bridge_.send_message(YaMidiMapping::GetMidiControllerAssignments{
+                .instance_id = instance_id(), .bus_index = busIndex});
+        if (index < batched_response.assignments.size()) {
+            id = batched_response.assignments[index].id;
+            const tresult result = batched_response.assignments[index].result;
+
+            std::lock_guard lock(function_result_cache_mutex_);
+            if (function_result_cache_generation_ == cache_generation) {
+                auto& cached =
+                    function_result_cache_.midi_controller_assignments;
+                cached.bus_index = busIndex;
+                cached.fetched_at = now;
+                cached.assignments = std::move(batched_response.assignments);
+            }
+
+            return result;
+        }
+
+        // The other side could not answer the batched request, so this falls
+        // back to asking for the one assignment
+    }
+
     const GetMidiControllerAssignmentResponse response =
         bridge_.send_message(YaMidiMapping::GetMidiControllerAssignment{
             .instance_id = instance_id(),
@@ -1453,11 +1509,14 @@ void Vst3PluginProxyImpl::maybe_query_parameter_info() {
     // We'll assume that the plugin has at least one parameter. If it does not
     // have any parameters then everything will work as expected, except that
     // the parameter count is not cached.
+    size_t cache_generation;
     {
         std::lock_guard lock(function_result_cache_mutex_);
         if (!function_result_cache_.parameter_info.empty()) {
             return;
         }
+
+        cache_generation = function_result_cache_generation_;
     }
 
     // The mutex is not held while we wait for the Wine plugin host. The plugin
@@ -1467,7 +1526,9 @@ void Vst3PluginProxyImpl::maybe_query_parameter_info() {
         YaEditController::GetParameterInfos{.instance_id = instance_id()});
 
     std::lock_guard lock(function_result_cache_mutex_);
-    function_result_cache_.parameter_info = std::move(response.infos);
+    if (function_result_cache_generation_ == cache_generation) {
+        function_result_cache_.parameter_info = std::move(response.infos);
+    }
 }
 
 void Vst3PluginProxyImpl::clear_bus_cache() noexcept {

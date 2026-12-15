@@ -716,6 +716,35 @@ void Vst3Bridge::run() {
                 return YaMidiMapping::GetMidiControllerAssignmentResponse{
                     .result = result, .id = id};
             },
+            [&](const YaMidiMapping::GetMidiControllerAssignments& request)
+                -> YaMidiMapping::GetMidiControllerAssignments::Response {
+                const auto& [instance, _] = get_instance(request.instance_id);
+
+                // The order of these has to match the index the other side
+                // computes, see `GetMidiControllerAssignmentsResponse`
+                YaMidiMapping::GetMidiControllerAssignmentsResponse response{};
+                response.assignments.reserve(
+                    static_cast<size_t>(YaMidiMapping::batched_channels) *
+                    static_cast<size_t>(YaMidiMapping::batched_controllers));
+                for (int16 channel = 0;
+                     channel < YaMidiMapping::batched_channels; channel++) {
+                    for (int16 controller = 0;
+                         controller < YaMidiMapping::batched_controllers;
+                         controller++) {
+                        Steinberg::Vst::ParamID id = 0;
+                        const tresult result =
+                            instance.interfaces.midi_mapping
+                                ->getMidiControllerAssignment(
+                                    request.bus_index, channel, controller, id);
+
+                        response.assignments.push_back(
+                            YaMidiMapping::GetMidiControllerAssignmentResponse{
+                                .result = result, .id = id});
+                    }
+                }
+
+                return response;
+            },
             [&](const YaNoteExpressionController::GetNoteExpressionCount&
                     request)
                 -> YaNoteExpressionController::GetNoteExpressionCount::

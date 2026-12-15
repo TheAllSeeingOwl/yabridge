@@ -16,7 +16,11 @@
 
 #pragma once
 
+#include <vector>
+
+#include <bitsery/traits/vector.h>
 #include <pluginterfaces/vst/ivsteditcontroller.h>
+#include <pluginterfaces/vst/ivstmidicontrollers.h>
 
 #include "../../common.h"
 #include "../base.h"
@@ -99,6 +103,55 @@ class YaMidiMapping : public Steinberg::Vst::IMidiMapping {
             s.value4b(bus_index);
             s.value2b(channel);
             s.value2b(midi_controller_number);
+        }
+    };
+
+    /**
+     * The number of channels `GetMidiControllerAssignments` covers.
+     */
+    static constexpr int16 batched_channels = 16;
+    /**
+     * The number of controllers per channel `GetMidiControllerAssignments`
+     * covers, starting at controller 0.
+     */
+    static constexpr int16 batched_controllers =
+        Steinberg::Vst::kCountCtrlNumber;
+
+    /**
+     * The assignments for every controller on every channel of one bus, with
+     * the entry for a channel and a controller stored at index `channel *
+     * batched_controllers + controller`. This is empty if the other side could
+     * not answer.
+     *
+     * @see GetMidiControllerAssignments
+     */
+    struct GetMidiControllerAssignmentsResponse {
+        std::vector<GetMidiControllerAssignmentResponse> assignments;
+
+        template <typename S>
+        void serialize(S& s) {
+            s.container(assignments, 1 << 16);
+        }
+    };
+
+    /**
+     * Calls `IMidiMapping::getMidiControllerAssignment()` for every controller
+     * on every channel of a bus in one go. REAPER asks for all of these, one
+     * call at a time, every time a track with an instrument on it gets
+     * selected. Sent one by one that is more than two thousand round trips
+     * (https://github.com/robbert-vdh/yabridge/issues/483).
+     */
+    struct GetMidiControllerAssignments {
+        using Response = GetMidiControllerAssignmentsResponse;
+
+        native_size_t instance_id;
+
+        int32 bus_index;
+
+        template <typename S>
+        void serialize(S& s) {
+            s.value8b(instance_id);
+            s.value4b(bus_index);
         }
     };
 

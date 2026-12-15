@@ -118,6 +118,8 @@ class Vst3Logger {
     bool log_request(bool is_host_plugin,
                      const YaMidiMapping::GetMidiControllerAssignment&);
     bool log_request(bool is_host_plugin,
+                     const YaMidiMapping::GetMidiControllerAssignments&);
+    bool log_request(bool is_host_plugin,
                      const YaNoteExpressionController::GetNoteExpressionCount&);
     bool log_request(bool is_host_plugin,
                      const YaNoteExpressionController::GetNoteExpressionInfo&);
@@ -283,6 +285,9 @@ class Vst3Logger {
     void log_response(
         bool is_host_plugin,
         const YaMidiMapping::GetMidiControllerAssignmentResponse&);
+    void log_response(
+        bool is_host_plugin,
+        const YaMidiMapping::GetMidiControllerAssignmentsResponse&);
     void log_response(
         bool is_host_plugin,
         const YaNoteExpressionController::GetNoteExpressionInfoResponse&);

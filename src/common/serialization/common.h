@@ -62,7 +62,7 @@ constexpr size_t max_sysex_size = 1 << 24;
  * disagree about a message would otherwise misread each other's data without
  * noticing.
  */
-constexpr int yabridge_protocol_version = 1;
+constexpr int yabridge_protocol_version = 2;
 
 /**
  * Separates the yabridge version from the protocol version in the string the

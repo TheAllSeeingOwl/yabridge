@@ -16,9 +16,12 @@
 
 #pragma once
 
+#include <chrono>
 #include <mutex>
 #include <atomic>
 #include <map>
+#include <optional>
+#include <vector>
 
 #include "../vst3.h"
 #include "plug-view-proxy.h"
@@ -574,7 +577,36 @@ class Vst3PluginProxyImpl : public Vst3PluginProxy {
          */
         std::vector<std::optional<Steinberg::Vst::ParameterInfo>>
             parameter_info;
+
+        /**
+         * The result of `YaMidiMapping::GetMidiControllerAssignments` for one
+         * bus.
+         */
+        struct MidiControllerAssignments {
+            int32 bus_index = -1;
+            std::chrono::steady_clock::time_point fetched_at{};
+            std::vector<YaMidiMapping::GetMidiControllerAssignmentResponse>
+                assignments;
+        };
+
+        /**
+         * Memoizes `IMidiMapping::getMidiControllerAssignment()`. REAPER asks
+         * for every controller on every channel whenever a track with an
+         * instrument on it gets selected, so these are fetched all at once.
+         * Unlike the other entries this one also expires after
+         * `midi_controller_assignment_cache_lifetime`, because nothing forces
+         * a plugin to announce that it changed its assignments. That is long
+         * enough to answer one such series of calls from a single round trip.
+         */
+        MidiControllerAssignments midi_controller_assignments;
     };
+
+    /**
+     * How long a set of MIDI controller assignments is used before it gets
+     * fetched again.
+     */
+    static constexpr std::chrono::milliseconds
+        midi_controller_assignment_cache_lifetime{1000};
 
     /**
      * A cache for several frequently called functions that should not change
@@ -592,4 +624,11 @@ class Vst3PluginProxyImpl : public Vst3PluginProxy {
      */
     FunctionResultCache function_result_cache_;
     std::mutex function_result_cache_mutex_;
+    /**
+     * Incremented every time the cache is cleared. Results are fetched without
+     * holding the mutex, and a result that was fetched while the plugin asked
+     * for the cache to be cleared is already out of date and must not be
+     * stored.
+     */
+    size_t function_result_cache_generation_ = 0;
 };
