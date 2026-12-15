@@ -789,7 +789,7 @@ clap_plugin_proxy::ext_params_get_info(const clap_plugin_t* plugin,
     self->maybe_query_parameter_info();
 
     std::lock_guard lock(self->param_info_cache_mutex_);
-    if (param_index > self->param_info_cache_.size()) {
+    if (param_index >= self->param_info_cache_.size()) {
         return false;
     }
 
