@@ -179,9 +179,9 @@ class Vst2EventHandler : public AdHocSocketHandler<Thread> {
         // types are converted to C-style data structures in
         // `passthrough_event()` so they can be passed to a plugin or callback
         // function.
-        const Vst2Event::Payload payload =
+        Vst2Event::Payload payload =
             data_converter.read_data(opcode, index, value, data);
-        const std::optional<Vst2Event::Payload> value_payload =
+        std::optional<Vst2Event::Payload> value_payload =
             data_converter.read_value(opcode, value);
 
         if (logging) {
@@ -606,7 +606,7 @@ Vst2EventResult passthrough_event(AEffect* plugin,
     // And as mentioned above, `effGetSpeakerArrangement()` wants the plugin's
     // speaker arrangement to be the data pointer, so we need to do this same
     // serialization step just for that function.
-    const Vst2EventResult::Payload response_data =
+    Vst2EventResult::Payload response_data =
         std::visit(write_payload_fn, event.payload);
     std::optional<Vst2EventResult::Payload> value_response_data = std::nullopt;
     if (event.value_payload) {
@@ -615,6 +615,6 @@ Vst2EventResult passthrough_event(AEffect* plugin,
     }
 
     return Vst2EventResult{.return_value = return_value,
-                           .payload = response_data,
-                           .value_payload = value_response_data};
+                           .payload = std::move(response_data),
+                           .value_payload = std::move(value_response_data)};
 }
