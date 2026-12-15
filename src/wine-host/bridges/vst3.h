@@ -127,13 +127,6 @@ struct Vst3PluginInstance {
     Vst3PluginInstance(Steinberg::IPtr<Steinberg::FUnknown> object) noexcept;
 
     /**
-     * A dedicated thread for handling incoming `IAudioProcessor` and
-     * `IComponent` calls. Will be instantiated if `object` supports either of
-     * those interfaces.
-     */
-    Win32Thread audio_processor_handler;
-
-    /**
      * If the host passes a host context object during
      * `IPluginBase::initialize()`, we'll store a proxy object here and then
      * pass it to `plugin_base->initialize()`. Will be initialized with a null
@@ -304,6 +297,18 @@ struct Vst3PluginInstance {
     std::optional<YaAra::PluginExtension::EditorViewNotifySelection>
         last_ara_selection;
 #endif
+
+    /**
+     * A dedicated thread for handling incoming `IAudioProcessor` and
+     * `IComponent` calls. Will be instantiated if `object` supports either of
+     * those interfaces.
+     *
+     * This is declared last so it is destroyed first: the thread is joined
+     * before anything else in this object is torn down. Its processing
+     * handler keeps a pointer to this object instead of looking it up on
+     * every block.
+     */
+    Win32Thread audio_processor_handler;
 };
 
 /**

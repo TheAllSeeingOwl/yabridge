@@ -111,11 +111,6 @@ struct ClapPluginInstance {
     std::unique_ptr<clap_host_proxy> host_proxy;
 
     /**
-     * A dedicated thread for handling incoming audio thread function calls.
-     */
-    Win32Thread audio_thread_handler;
-
-    /**
      * A shared memory object we'll write the input audio buffers to on the
      * native plugin side. We'll then let the plugin write its outputs here on
      * the Wine side. The buffer will be configured during
@@ -177,6 +172,16 @@ struct ClapPluginInstance {
      * so we'll take precautions and also do this for CLAP.
      */
     clap_plugin_render_mode render_mode = CLAP_RENDER_REALTIME;
+
+    /**
+     * A dedicated thread for handling incoming audio thread function calls.
+     *
+     * This is declared last so it is destroyed first: the thread is joined
+     * before anything else in this object is torn down. Its processing
+     * handler keeps a pointer to this object instead of looking it up on
+     * every block.
+     */
+    Win32Thread audio_thread_handler;
 };
 
 /**

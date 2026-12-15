@@ -1078,7 +1078,7 @@ void ClapBridge::register_plugin_instance(
     // Every plugin instance gets its own audio thread along with sockets for
     // host->plugin control messages and plugin->host callbacks
     std::promise<void> socket_listening_latch;
-    instance->audio_thread_handler = Win32Thread([&, instance_id]() {
+    instance->audio_thread_handler = Win32Thread([&, instance_id, this_instance = instance]() {
         set_realtime_priority(true);
 
         // XXX: Like with VST2 worker threads, when using plugin groups the
@@ -1135,8 +1135,10 @@ void ClapBridge::register_plugin_instance(
                                               *request.new_realtime_priority);
                     }
 
-                    const auto& [instance, _] =
-                        get_instance(request.instance_id);
+                    // This thread is joined before its instance is destroyed (see
+                    // `ClapPluginInstance::audio_thread_handler`), so the instance does
+                    // not need to be looked up under a lock on every block
+                    ClapPluginInstance& instance = *this_instance;
 
                     // Most plugins will already enable FTZ, but there are a
                     // handful of plugins that don't that suffer from extreme

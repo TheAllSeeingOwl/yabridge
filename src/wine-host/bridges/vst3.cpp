@@ -3443,7 +3443,7 @@ size_t Vst3Bridge::register_object_instance(
         instance->interfaces.component) {
         std::promise<void> socket_listening_latch;
 
-        instance->audio_processor_handler = Win32Thread([&, instance_id]() {
+        instance->audio_processor_handler = Win32Thread([&, instance_id, this_instance = instance]() {
             set_realtime_priority(true);
 
             // XXX: Like with VST2 worker threads, when using plugin groups the
@@ -3567,8 +3567,10 @@ size_t Vst3Bridge::register_object_instance(
                                 true, *request.new_realtime_priority);
                         }
 
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        // This thread is joined before its instance is destroyed (see
+                        // `Vst3PluginInstance::audio_processor_handler`), so the instance does
+                        // not need to be looked up under a lock on every block
+                        Vst3PluginInstance& instance = *this_instance;
                         // Most plugins will already enable FTZ, but there are a
                         // handful of plugins that don't that suffer from
                         // extreme DSP load increases when they start producing
