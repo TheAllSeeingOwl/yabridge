@@ -16,6 +16,16 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   run after upgrading yabridge may result in old leftover plugin files in
   `~/.vst/yabridge` or `~/.vst3/yabridge` that need to be manually removed.
 
+### Added
+
+- Added a `YABRIDGE_FALLBACK_RT_PRIORITY` environment variable to change the
+  `SCHED_FIFO` priority yabridge's realtime threads are created at before the
+  priority the host uses on its own audio threads is known. This still defaults
+  to 5, and it's only useful on systems that treat realtime priority as a
+  scheduling or CPU placement signal. See the [performance
+  tuning](https://github.com/robbert-vdh/yabridge#performance-tuning) section of
+  the readme for more information.
+
 ### Fixed
 
 - Fixed a compatibility issue with **Wine 9.22** and above that caused mouse
