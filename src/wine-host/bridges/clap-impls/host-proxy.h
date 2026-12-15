@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <memory>
 #include <atomic>
 
 #include <clap/ext/audio-ports-config.h>
@@ -209,4 +210,13 @@ class clap_host_proxy {
      */
     std::unordered_map<clap_id, ClapTimer> timers_;
     std::atomic_uint32_t next_timer_id_ = 0;
+
+    /**
+     * Expires when this object is destroyed. A timer handler that was already
+     * queued at that point still runs afterwards, without an error set, and it
+     * checks this before touching the object. Everything involved runs on the
+     * main thread, so the check itself cannot race. This is declared after
+     * `timers_` so it is destroyed first.
+     */
+    std::shared_ptr<void> lifetime_ = std::make_shared<int>(0);
 };

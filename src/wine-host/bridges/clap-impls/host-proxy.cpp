@@ -578,11 +578,14 @@ void clap_host_proxy::async_schedule_timer_support_timer(clap_id timer_id) {
     clap_timer.timer.expires_at(
         std::max(clap_timer.timer.expiry() + clap_timer.interval,
                  std::chrono::steady_clock::now() + clap_timer.interval / 8));
-    clap_timer.timer.async_wait([this, timer_id](const std::error_code& error) {
+    clap_timer.timer.async_wait([this, timer_id,
+                                 alive = std::weak_ptr<void>(lifetime_)](
+                                    const std::error_code& error) {
         // If the timer has been removed (either as a result of unregistering it
         // or the entire instance being removed), then this callback will still
-        // be called but with an error set
-        if (error) {
+        // be called but with an error set. A handler that was already queued
+        // when that happened is called without one, see `lifetime_`.
+        if (error || alive.expired()) {
             return;
         }
 
