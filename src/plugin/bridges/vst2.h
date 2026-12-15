@@ -225,6 +225,18 @@ class Vst2PluginBridge : PluginBridge<Vst2Sockets<std::jthread>> {
     std::mutex incoming_midi_events_mutex_;
 
     /**
+     * MIDI events from the host's `effProcessEvents()` calls, waiting to be
+     * sent together with the next audio block. See
+     * `Vst2ProcessRequest::midi_events`.
+     */
+    std::vector<DynamicVstEvents> pending_midi_events_;
+    std::mutex pending_midi_events_mutex_;
+    /**
+     * The most `effProcessEvents()` calls kept for one audio block.
+     */
+    static constexpr size_t max_pending_midi_event_lists = 1024;
+
+    /**
      * REAPER requires us to call `audioMasterSizeWidnow()` from the same thread
      * that's calling `effEditIdle()`. If we call this from any other thread,
      * then the FX window won't be resized. To accommodate for this, we'll store

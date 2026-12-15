@@ -664,6 +664,33 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
                                     editor_rectangle_, instance_name);
 
     switch (opcode) {
+        case effProcessEvents: {
+            // These are sent along with the next audio block instead of in a
+            // round trip of their own. See `Vst2ProcessRequest::midi_events`.
+            if (!data) [[unlikely]] {
+                return 0;
+            }
+
+            DynamicVstEvents events(*static_cast<const VstEvents*>(data));
+            if (logger_.logger_.verbosity_ >= Logger::Verbosity::all_events)
+                [[unlikely]] {
+                logger_.log_event(true, opcode, index, value, events, option,
+                                  std::nullopt);
+                logger_.log_event_response(true, opcode, 1, nullptr,
+                                           std::nullopt);
+            }
+
+            std::lock_guard lock(pending_midi_events_mutex_);
+            // A host that sends events without ever processing audio would
+            // otherwise make this grow without bounds
+            if (pending_midi_events_.size() >= max_pending_midi_event_lists)
+                [[unlikely]] {
+                return 0;
+            }
+            pending_midi_events_.push_back(std::move(events));
+
+            return 1;
+        } break;
         case effClose: {
             // Allow the plugin to handle its own shutdown, and then terminate
             // the process. Because terminating the Wine process will also
@@ -876,6 +903,14 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
         std::copy_n(inputs[channel], sample_frames, input_channel);
     }
 
+    // The MIDI events for this block go along with the request. Swapping the
+    // lists, and swapping the emptied one back below, keeps reusing the same
+    // memory instead of allocating on every block.
+    {
+        std::lock_guard lock(pending_midi_events_mutex_);
+        request.midi_events.swap(pending_midi_events_);
+    }
+
     // After writing audio to the shared memory buffers, we'll send the
     // processing request parameters to the Wine plugin host so it can start
     // processing audio. This is why we don't need any explicit synchronisation.
@@ -887,6 +922,14 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
         // the audio will have been written to our buffers.
         sockets_.host_plugin_process_replacing_.receive_single<Ack>();
     });
+
+    request.midi_events.clear();
+    {
+        std::lock_guard lock(pending_midi_events_mutex_);
+        if (pending_midi_events_.empty()) {
+            pending_midi_events_.swap(request.midi_events);
+        }
+    }
     if (!processed) [[unlikely]] {
         write_silence<T, replacing>(outputs, sample_frames);
         return;

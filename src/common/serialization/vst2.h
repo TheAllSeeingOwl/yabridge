@@ -598,6 +598,16 @@ struct Vst2ProcessRequest {
      */
     std::optional<int> new_realtime_priority;
 
+    /**
+     * The MIDI events the host passed through `effProcessEvents()` since the
+     * last processing cycle, one entry per call. They used to be sent in a
+     * round trip of their own before every processing cycle, which doubled
+     * the time a block took for any plugin that receives MIDI. The Wine
+     * plugin host hands them to the plugin on the audio thread right before
+     * processing, which is also what a Windows host does.
+     */
+    std::vector<DynamicVstEvents> midi_events;
+
     template <typename S>
     void serialize(S& s) {
         s.value4b(sample_frames);
@@ -608,6 +618,7 @@ struct Vst2ProcessRequest {
 
         s.ext(new_realtime_priority, bitsery::ext::InPlaceOptional{},
               [](S& s, int& priority) { s.value4b(priority); });
+        s.container(midi_events, max_midi_events);
     }
 };
 

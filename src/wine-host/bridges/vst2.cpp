@@ -303,6 +303,36 @@ Vst2Bridge::Vst2Bridge(MainContext& main_context,
             // pointers to rather than copies of the events.
             std::lock_guard lock(next_buffer_midi_events_mutex_);
 
+            // The host's MIDI events for this block arrive together with the
+            // audio, one entry per `effProcessEvents()` call. They are handed
+            // to the plugin here, on the audio thread right before processing,
+            // like a Windows host does. The events have to stay alive until
+            // the next block for the same reason as described above, and
+            // because the plugin keeps pointers into them the storage must not
+            // move while they are being handed over, hence the reserve.
+            if (!process_request.midi_events.empty()) {
+                if (should_clear_midi_events_) {
+                    next_audio_buffer_midi_events_.clear();
+                    should_clear_midi_events_ = false;
+                }
+
+                const size_t first_new = next_audio_buffer_midi_events_.size();
+                next_audio_buffer_midi_events_.reserve(
+                    first_new + process_request.midi_events.size());
+                for (DynamicVstEvents& events : process_request.midi_events) {
+                    next_audio_buffer_midi_events_.push_back(
+                        std::move(events));
+                }
+                process_request.midi_events.clear();
+
+                for (size_t i = first_new;
+                     i < next_audio_buffer_midi_events_.size(); i++) {
+                    plugin_->dispatcher(
+                        plugin_, effProcessEvents, 0, 0,
+                        &next_audio_buffer_midi_events_[i].as_c_events(), 0.0);
+                }
+            }
+
             // As an optimization we no don't pass the input audio along
             // with `Vst2ProcessRequest`, and instead we'll write it to a
             // shared memory object on the plugin side. We can then write
