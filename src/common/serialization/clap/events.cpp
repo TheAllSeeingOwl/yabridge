@@ -77,7 +77,7 @@ std::optional<Event> Event::parse(const clap_event_header_t& generic_event) {
                         generic_event);
 
                 assert(event.buffer);
-                const auto sysex_payload = payload::MidiSysex{
+                payload = payload::MidiSysex{
                     .event =
                         clap_event_midi_sysex_t{
                             .header = event.header,
