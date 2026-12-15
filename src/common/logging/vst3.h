@@ -281,12 +281,29 @@ class Vst3Logger {
     bool log_request(bool is_host_plugin,
                      const YaAra::EndRestoringDocumentFromArchive&);
 
+    bool log_request(bool is_host_plugin, const YaAra::IsContentAvailableDC&);
+    bool log_request(bool is_host_plugin, const YaAra::GetContentGradeDC&);
+    bool log_request(bool is_host_plugin, const YaAra::CreateContentReaderDC&);
     bool log_request(bool is_host_plugin,
-                     const YaAra::IsAudioSourceContentAvailableDC&);
+                     const YaAra::IsAudioSourceContentAnalysisIncompleteDC&);
     bool log_request(bool is_host_plugin,
-                     const YaAra::GetAudioSourceContentGradeDC&);
+                     const YaAra::GetProcessingAlgorithms&);
     bool log_request(bool is_host_plugin,
-                     const YaAra::CreateAudioSourceContentReaderDC&);
+                     const YaAra::GetProcessingAlgorithmForAudioSource&);
+    bool log_request(bool is_host_plugin,
+                     const YaAra::RequestProcessingAlgorithmForAudioSource&);
+    bool log_request(bool is_host_plugin,
+                     const YaAra::IsLicensedForCapabilities&);
+    bool log_request(bool is_host_plugin,
+                     const YaAra::StoreAudioSourceToAudioFileChunk&);
+    bool log_request(
+        bool is_host_plugin,
+        const YaAra::IsAudioModificationPreservingAudioSourceSignal&);
+    bool log_request(bool is_host_plugin, const YaAra::UninitializeAra&);
+    void log_response(bool is_host_plugin,
+                      const YaAra::GetProcessingAlgorithms::Response&);
+    void log_response(bool is_host_plugin,
+                      const YaAra::StoreAudioSourceToAudioFileChunk::Response&);
     bool log_request(bool is_host_plugin,
                      const YaAra::GetContentReaderEventCountDC&);
     bool log_request(bool is_host_plugin,

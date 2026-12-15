@@ -18,25 +18,50 @@
 
 #ifdef WITH_ARA
 
-#include <atomic>
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include <ARAInterface.h>
 
 #include "../../common.h"
 
-// Callback invoked when the host calls ARAFactory::createDocumentControllerWithDocument.
-// Receives the host instance, document properties, and a freshly allocated ara_dc_id.
-using AraCreateDcFn =
+/**
+ * The newest ARA API generation the bridge implements. A host is never offered
+ * more than this, even when the plugin supports a newer one.
+ */
+constexpr ARA::ARAAPIGeneration yabridge_ara_api_generation =
+    ARA::kARAAPIGeneration_2_3_Final;
+
+/**
+ * What the function pointers of a native `ARAFactory` do. The C functions in
+ * `ARAFactory` get no context argument, so each factory needs its own set of
+ * functions. These are taken from a fixed pool of trampolines, see
+ * `acquire_ara_factory_slot()`.
+ */
+struct AraFactorySlotCallbacks {
     std::function<const ARA::ARADocumentControllerInstance*(
         const ARA::ARADocumentControllerHostInstance*,
-        const ARA::ARADocumentProperties*,
-        native_size_t ara_dc_id)>;
+        const ARA::ARADocumentProperties*)>
+        create_document_controller;
+    std::function<void(const ARA::ARAInterfaceConfiguration*)> initialize;
+    std::function<void()> uninitialize;
+};
+
+/**
+ * Claim one of the process wide factory trampolines for these callbacks.
+ * Returns -1 when all of them are taken. Every yabridge VST3 plugin in a host
+ * process shares this pool, and each distinct ARA factory takes one entry for
+ * as long as its bridge exists.
+ */
+int acquire_ara_factory_slot(AraFactorySlotCallbacks callbacks);
+
+/**
+ * Give a slot back. Calls through its trampolines after this return null or do
+ * nothing.
+ */
+void release_ara_factory_slot(int slot) noexcept;
 
 struct YaAraFactory {
     int32_t lowestSupportedApiGeneration = 0;
@@ -44,14 +69,12 @@ struct YaAraFactory {
     uint64_t structSize = 0;
     int32_t supportedPlaybackTransformationFlags = 0;
     int32_t supportsStoringAudioFileChunks = 0;
-
     std::string factoryID;
     std::string plugInName;
     std::string manufacturerName;
     std::string informationURL;
     std::string version;
     std::string documentArchiveID;
-
     std::vector<std::string> compatibleDocumentArchiveIDs;
     std::vector<int32_t> analyzeableContentTypes;
 
@@ -73,57 +96,20 @@ struct YaAraFactory {
         s.container4b(analyzeableContentTypes, 256);
     }
 
-    // Build an ARAFactory C struct whose const char* pointers are backed by
-    // this YaAraFactory's string members. Both this object and the returned
-    // factory must remain at a stable address for the host's lifetime.
-    //
-    // If create_dc is provided, registers it in the global factory registry so
-    // the createDocumentControllerWithDocument trampoline can route to the
-    // bridge. Call unregister_factory() when the owning object is destroyed.
-    //
-    // When create_dc is null, a stub returning nullptr is installed instead.
-
-    // Registry entry: create_dc callback + assigned trampoline slot index.
-    struct RegistryEntry {
-        AraCreateDcFn create_dc;
-        int slot = -1;
-        RegistryEntry() = default;
-        explicit RegistryEntry(AraCreateDcFn dc) : create_dc(std::move(dc)) {}
-        RegistryEntry(RegistryEntry&&) = default;
-        RegistryEntry& operator=(RegistryEntry&&) = default;
-        RegistryEntry(const RegistryEntry&) = delete;
-        RegistryEntry& operator=(const RegistryEntry&) = delete;
-    };
-
-    ARA::ARAFactory to_ara_factory(AraCreateDcFn create_dc = nullptr) const;
-
-    // Remove the factory from the global registry. Must be called when the
-    // owning object is destroyed, if to_ara_factory was called with a non-null
-    // create_dc.
-    void unregister_factory() const noexcept;
-
-    // Accessible from the file-scope slot trampolines in ara-factory.cpp.
-    static std::unordered_map<std::string, RegistryEntry>& registry();
-    static std::mutex& registry_mutex();
+    /**
+     * Build an `ARAFactory` whose strings point into this object, so this
+     * object has to stay where it is for as long as the returned struct is
+     * used. With a slot from `acquire_ara_factory_slot()` the function
+     * pointers lead to that slot's callbacks, otherwise to stubs that do
+     * nothing and create no document controllers.
+     */
+    ARA::ARAFactory to_ara_factory(int slot) const;
 
    private:
-    static void ARA_CALL stub_initialize(
-        const ARA::ARAInterfaceConfiguration*) {}
-    static void ARA_CALL stub_uninitialize() {}
-
-    static const ARA::ARADocumentControllerInstance* ARA_CALL
-    stub_create_document_controller(
-        const ARA::ARADocumentControllerHostInstance*,
-        const ARA::ARADocumentProperties*) {
-        return nullptr;
-    }
-
     void fill_factory_fields(ARA::ARAFactory& factory) const;
 
     mutable std::vector<const char*> compatible_archive_id_ptrs_;
     mutable std::vector<ARA::ARAContentType> content_type_ptrs_;
-    mutable bool registered_ = false;
-    mutable bool fill_called_ = false;
 };
 
 YaAraFactory from_ara_factory(const ARA::ARAFactory* factory);
@@ -132,7 +118,6 @@ struct YaAraPlugInExtensionInstance {
     bool has_playback_renderer = false;
     bool has_editor_renderer = false;
     bool has_editor_view = false;
-
     // Opaque renderer refs from the Wine plugin; sent back with every
     // renderer interface call so the Wine side can route to the right object.
     uint64_t playback_renderer_ref = 0;

@@ -18,11 +18,7 @@
 
 #include "ara-main-factory-proxy.h"
 
-#include <sstream>
-
-#include "../../../common/serialization/vst3/ara-document-controller.h"
 #include "../vst3.h"
-#include "ara-document-controller-proxy.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdelete-non-virtual-dtor"
@@ -33,72 +29,18 @@ IMPLEMENT_FUNKNOWN_METHODS(YaMainFactoryImpl,
 
 YaMainFactoryImpl::YaMainFactoryImpl(Vst3PluginBridge& bridge,
                                      YaAraFactory&& factory) noexcept
-    : bridge_(bridge), factory_(std::move(factory)) {
-    ara_factory_ = factory_.to_ara_factory(
-        [this](const ARA::ARADocumentControllerHostInstance* hostInstance,
-               const ARA::ARADocumentProperties* properties,
-               native_size_t ara_dc_id)
-            -> const ARA::ARADocumentControllerInstance* {
-            try {
-                const std::string doc_name =
-                    (properties && properties->name) ? properties->name : "";
-
-                std::ostringstream msg;
-                msg << "[ARA] IMainFactory::createDocumentControllerWithDocument("
-                    << "name=\"" << doc_name << "\", factoryID=\""
-                    << factory_.factoryID << "\")";
-                bridge_.logger_.log(msg.str());
-
-                // Pre-register so host callbacks fired during
-                // createDocumentControllerWithDocument can resolve ara_dc_id.
-                const ARA::ARADocumentControllerInstance* dc_instance =
-                    bridge_.register_ara_document_controller(
-                        ara_dc_id, hostInstance, &ara_factory_);
-
-                auto response = bridge_.send_message(
-                    YaAra::CreateDocumentController{
-                        .instance_id = 0,
-                        .ara_dc_id = ara_dc_id,
-                        .factory_id = factory_.factoryID,
-                        .document_properties = YaAraDocumentProperties{
-                            .name = doc_name}});
-
-                return std::visit(
-                    overload{
-                        [&](uint64_t /*wine_dc_ref*/)
-                            -> const ARA::ARADocumentControllerInstance* {
-                            return dc_instance;
-                        },
-                        [&](const UniversalTResult&)
-                            -> const ARA::ARADocumentControllerInstance* {
-                            bridge_.logger_.log(
-                                "WARNING: createDocumentControllerWithDocument() "
-                                "returned null from Wine side");
-                            bridge_.unregister_ara_document_controller(ara_dc_id);
-                            return nullptr;
-                        }},
-                    std::move(response));            } catch (const std::exception& e) {
-                bridge_.logger_.log(
-                    std::string("WARNING: exception in "
-                    "createDocumentControllerWithDocument(): ") + e.what());
-                bridge_.unregister_ara_document_controller(ara_dc_id);
-                return nullptr;
-            } catch (...) {
-                bridge_.logger_.log(
-                    "WARNING: exception in "
-                    "createDocumentControllerWithDocument(), returning null");
-                bridge_.unregister_ara_document_controller(ara_dc_id);
-                return nullptr;
-            }
-        });
+    : ara_factory_(bridge.ara_factory(std::move(factory))) {
+    // Without this the reference count starts at whatever the memory held,
+    // and the object was never freed
+    FUNKNOWN_CTOR
 }
 
 YaMainFactoryImpl::~YaMainFactoryImpl() noexcept {
-    factory_.unregister_factory();
+    FUNKNOWN_DTOR
 }
 
 const ARA::ARAFactory* PLUGIN_API YaMainFactoryImpl::getFactory() {
-    return &ara_factory_;
+    return ara_factory_;
 }
 
 #endif  // WITH_ARA

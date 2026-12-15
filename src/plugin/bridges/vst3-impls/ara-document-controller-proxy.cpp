@@ -237,7 +237,7 @@ AraDocumentControllerProxy::AraDocumentControllerProxy(
 void ARA_CALL AraDocumentControllerProxy::destroy(
     ARA::ARADocumentControllerRef r) {
     auto* p = self(r);
-    p->bridge_.send_message(
+    p->bridge_.send_mutually_recursive_message(
         YaAra::DestroyDocumentController{p->ara_dc_id_});
     // unregister_ara_document_controller drops the shared_ptr that owns *p,
     // so p is dangling after this call. Nothing may access p after this line.
@@ -258,7 +258,7 @@ void ARA_CALL AraDocumentControllerProxy::begin_editing(
 void ARA_CALL AraDocumentControllerProxy::end_editing(
     ARA::ARADocumentControllerRef r) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::EndEditing{p->ara_dc_id_});
+    p->bridge_.send_mutually_recursive_message(YaAra::EndEditing{p->ara_dc_id_});
 }
 
 void ARA_CALL AraDocumentControllerProxy::notify_model_updates(
@@ -273,7 +273,7 @@ AraDocumentControllerProxy::begin_restoring_document_from_archive(
     ARA::ARADocumentControllerRef r,
     ARA::ARAArchiveReaderHostRef archiveReaderHostRef) {
     auto* p = self(r);
-    auto result = p->bridge_.send_message(
+    auto result = p->bridge_.send_mutually_recursive_message(
         YaAra::BeginRestoringDocumentFromArchive{
             p->ara_dc_id_,
             reinterpret_cast<uint64_t>(archiveReaderHostRef)});
@@ -292,7 +292,7 @@ AraDocumentControllerProxy::end_restoring_document_from_archive(
     ARA::ARADocumentControllerRef r,
     ARA::ARAArchiveReaderHostRef archiveReaderHostRef) {
     auto* p = self(r);
-    auto result = p->bridge_.send_message(
+    auto result = p->bridge_.send_mutually_recursive_message(
         YaAra::EndRestoringDocumentFromArchive{
             p->ara_dc_id_,
             reinterpret_cast<uint64_t>(archiveReaderHostRef)});
@@ -310,7 +310,7 @@ ARA::ARABool ARA_CALL AraDocumentControllerProxy::store_document_to_archive(
     ARA::ARADocumentControllerRef r,
     ARA::ARAArchiveWriterHostRef archiveWriterHostRef) {
     auto* p = self(r);
-    auto result = p->bridge_.send_message(YaAra::StoreDocumentToArchive{
+    auto result = p->bridge_.send_mutually_recursive_message(YaAra::StoreDocumentToArchive{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(archiveWriterHostRef)});
     return std::visit(
@@ -343,7 +343,7 @@ AraDocumentControllerProxy::create_musical_context(
         std::lock_guard lock(p->host_refs_mutex_);
         p->musical_context_host_refs_[handle] = hostRef;
     }
-    auto result = p->bridge_.send_message(YaAra::AddMusicalContext{
+    auto result = p->bridge_.send_mutually_recursive_message(YaAra::AddMusicalContext{
         p->ara_dc_id_, handle, to_ya(properties)});
     return std::visit(
         [](auto&& v) -> ARA::ARAMusicalContextRef {
@@ -360,7 +360,7 @@ void ARA_CALL AraDocumentControllerProxy::update_musical_context_properties(
     ARA::ARAMusicalContextRef musicalContextRef,
     const ARA::ARAMusicalContextProperties* properties) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::UpdateMusicalContextProperties{
+    p->bridge_.send_mutually_recursive_message(YaAra::UpdateMusicalContextProperties{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(musicalContextRef),
         to_ya(properties)});
@@ -372,7 +372,7 @@ void ARA_CALL AraDocumentControllerProxy::update_musical_context_content(
     const ARA::ARAContentTimeRange* range,
     ARA::ARAContentUpdateFlags flags) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::UpdateMusicalContextContent{
+    p->bridge_.send_mutually_recursive_message(YaAra::UpdateMusicalContextContent{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(musicalContextRef),
         to_ya(range),
@@ -413,7 +413,7 @@ ARA::ARAAudioSourceRef ARA_CALL AraDocumentControllerProxy::create_audio_source(
         p->audio_source_channel_counts_.erase(handle);
     };
     try {
-        auto result = p->bridge_.send_message(YaAra::AddAudioSource{
+        auto result = p->bridge_.send_mutually_recursive_message(YaAra::AddAudioSource{
             p->ara_dc_id_, handle, to_ya(properties)});
         return std::visit(
             [&](auto&& v) -> ARA::ARAAudioSourceRef {
@@ -447,7 +447,7 @@ void ARA_CALL AraDocumentControllerProxy::update_audio_source_properties(
         if (it != p->audio_source_handles_.end())
             p->audio_source_channel_counts_[it->second] = properties->channelCount;
     }
-    p->bridge_.send_message(YaAra::UpdateAudioSourceProperties{
+    p->bridge_.send_mutually_recursive_message(YaAra::UpdateAudioSourceProperties{
         p->ara_dc_id_, source_ref, to_ya(properties)});
 }
 
@@ -457,7 +457,7 @@ void ARA_CALL AraDocumentControllerProxy::update_audio_source_content(
     const ARA::ARAContentTimeRange* range,
     ARA::ARAContentUpdateFlags flags) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::UpdateAudioSourceContent{
+    p->bridge_.send_mutually_recursive_message(YaAra::UpdateAudioSourceContent{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioSourceRef),
         to_ya(range),
@@ -469,7 +469,7 @@ void ARA_CALL AraDocumentControllerProxy::enable_audio_source_samples_access(
     ARA::ARAAudioSourceRef audioSourceRef,
     ARA::ARABool enable) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::EnableAudioSourceSamplesAccess{
+    p->bridge_.send_mutually_recursive_message(YaAra::EnableAudioSourceSamplesAccess{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioSourceRef),
         static_cast<int32_t>(enable)});
@@ -481,7 +481,7 @@ AraDocumentControllerProxy::deactivate_audio_source_for_undo_history(
     ARA::ARAAudioSourceRef audioSourceRef,
     ARA::ARABool deactivate) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::DeactivateAndUnregisterAudioSource{
+    p->bridge_.send_mutually_recursive_message(YaAra::DeactivateAndUnregisterAudioSource{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioSourceRef),
         static_cast<int32_t>(deactivate)});
@@ -691,27 +691,90 @@ void ARA_CALL AraDocumentControllerProxy::destroy_region_sequence(
 }
 
 
+ARA::ARABool AraDocumentControllerProxy::content_available(
+    ARA::ARADocumentControllerRef r,
+    YaAra::AraContentObject object,
+    uint64_t object_ref,
+    ARA::ARAContentType content_type) {
+    auto* p = self(r);
+    return static_cast<ARA::ARABool>(
+        p->bridge_
+            .send_message(YaAra::IsContentAvailableDC{
+                .ara_dc_id = p->ara_dc_id_,
+                .object = object,
+                .object_ref = object_ref,
+                .content_type = static_cast<int32_t>(content_type)})
+            .value);
+}
+
+ARA::ARAContentGrade AraDocumentControllerProxy::content_grade(
+    ARA::ARADocumentControllerRef r,
+    YaAra::AraContentObject object,
+    uint64_t object_ref,
+    ARA::ARAContentType content_type) {
+    auto* p = self(r);
+    return static_cast<ARA::ARAContentGrade>(
+        p->bridge_
+            .send_message(YaAra::GetContentGradeDC{
+                .ara_dc_id = p->ara_dc_id_,
+                .object = object,
+                .object_ref = object_ref,
+                .content_type = static_cast<int32_t>(content_type)})
+            .value);
+}
+
+ARA::ARAContentReaderRef AraDocumentControllerProxy::create_content_reader(
+    ARA::ARADocumentControllerRef r,
+    YaAra::AraContentObject object,
+    uint64_t object_ref,
+    ARA::ARAContentType content_type,
+    const ARA::ARAContentTimeRange* range) {
+    auto* p = self(r);
+    const uint64_t reader_ref =
+        p->bridge_
+            .send_message(YaAra::CreateContentReaderDC{
+                .ara_dc_id = p->ara_dc_id_,
+                .object = object,
+                .object_ref = object_ref,
+                .content_type = static_cast<int32_t>(content_type),
+                .range = to_ya(range)})
+            .value;
+    if (!reader_ref) {
+        return nullptr;
+    }
+
+    {
+        std::lock_guard lock(p->host_refs_mutex_);
+        p->content_reader_type_map_[reader_ref] = content_type;
+    }
+
+    // This is the plugin's own pointer on the Wine side, passed back as is
+    return reinterpret_cast<ARA::ARAContentReaderRef>(reader_ref);
+}
+
 ARA::ARABool ARA_CALL
 AraDocumentControllerProxy::is_audio_source_content_available(
     ARA::ARADocumentControllerRef r,
     ARA::ARAAudioSourceRef audioSourceRef,
     ARA::ARAContentType contentType) {
-    auto* p = self(r);
-    return static_cast<ARA::ARABool>(
-        p->bridge_.send_mutually_recursive_message(
-            YaAra::IsAudioSourceContentAvailableDC{
-                p->ara_dc_id_,
-                reinterpret_cast<uint64_t>(audioSourceRef),
-                static_cast<int32_t>(contentType)})
-            .value);
+    return content_available(r, YaAra::AraContentObject::audio_source,
+                             reinterpret_cast<uint64_t>(audioSourceRef),
+                             contentType);
 }
 
 ARA::ARABool ARA_CALL
 AraDocumentControllerProxy::is_audio_source_content_analysis_incomplete(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAAudioSourceRef /*audioSourceRef*/,
-    ARA::ARAContentType /*contentType*/) {
-    return ARA::kARAFalse;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAAudioSourceRef audioSourceRef,
+    ARA::ARAContentType contentType) {
+    auto* p = self(r);
+    return static_cast<ARA::ARABool>(
+        p->bridge_
+            .send_message(YaAra::IsAudioSourceContentAnalysisIncompleteDC{
+                .ara_dc_id = p->ara_dc_id_,
+                .audio_source_ref = reinterpret_cast<uint64_t>(audioSourceRef),
+                .content_type = static_cast<int32_t>(contentType)})
+            .value);
 }
 
 void ARA_CALL AraDocumentControllerProxy::request_audio_source_content_analysis(
@@ -735,14 +798,9 @@ AraDocumentControllerProxy::get_audio_source_content_grade(
     ARA::ARADocumentControllerRef r,
     ARA::ARAAudioSourceRef audioSourceRef,
     ARA::ARAContentType contentType) {
-    auto* p = self(r);
-    return static_cast<ARA::ARAContentGrade>(
-        p->bridge_.send_mutually_recursive_message(
-            YaAra::GetAudioSourceContentGradeDC{
-                p->ara_dc_id_,
-                reinterpret_cast<uint64_t>(audioSourceRef),
-                static_cast<int32_t>(contentType)})
-            .value);
+    return content_grade(r, YaAra::AraContentObject::audio_source,
+                         reinterpret_cast<uint64_t>(audioSourceRef),
+                         contentType);
 }
 
 ARA::ARAContentReaderRef ARA_CALL
@@ -751,77 +809,71 @@ AraDocumentControllerProxy::create_audio_source_content_reader(
     ARA::ARAAudioSourceRef audioSourceRef,
     ARA::ARAContentType contentType,
     const ARA::ARAContentTimeRange* range) {
-    auto* p = self(r);
-    std::optional<YaAraContentTimeRange> range_opt;
-    if (range)
-        range_opt = YaAraContentTimeRange{range->start, range->duration};
-    const int32_t handle =
-        p->bridge_.send_mutually_recursive_message(
-            YaAra::CreateAudioSourceContentReaderDC{
-                p->ara_dc_id_,
-                reinterpret_cast<uint64_t>(audioSourceRef),
-                static_cast<int32_t>(contentType),
-                range_opt})
-            .value;
-    if (!handle)
-        return nullptr;
-    {
-        std::lock_guard lock(p->host_refs_mutex_);
-        p->content_reader_type_map_[static_cast<uint64_t>(handle)] =
-            contentType;
-    }
-    return reinterpret_cast<ARA::ARAContentReaderRef>(
-        static_cast<uint64_t>(handle));
+    return create_content_reader(r, YaAra::AraContentObject::audio_source,
+                                 reinterpret_cast<uint64_t>(audioSourceRef),
+                                 contentType, range);
 }
 
 ARA::ARABool ARA_CALL
 AraDocumentControllerProxy::is_audio_modification_content_available(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAAudioModificationRef /*audioModificationRef*/,
-    ARA::ARAContentType /*contentType*/) {
-    return ARA::kARAFalse;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAAudioModificationRef audioModificationRef,
+    ARA::ARAContentType contentType) {
+    return content_available(r, YaAra::AraContentObject::audio_modification,
+                             reinterpret_cast<uint64_t>(audioModificationRef),
+                             contentType);
 }
 
 ARA::ARAContentGrade ARA_CALL
 AraDocumentControllerProxy::get_audio_modification_content_grade(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAAudioModificationRef /*audioModificationRef*/,
-    ARA::ARAContentType /*contentType*/) {
-    return ARA::kARAContentGradeInitial;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAAudioModificationRef audioModificationRef,
+    ARA::ARAContentType contentType) {
+    return content_grade(r, YaAra::AraContentObject::audio_modification,
+                         reinterpret_cast<uint64_t>(audioModificationRef),
+                         contentType);
 }
 
 ARA::ARAContentReaderRef ARA_CALL
 AraDocumentControllerProxy::create_audio_modification_content_reader(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAAudioModificationRef /*audioModificationRef*/,
-    ARA::ARAContentType /*contentType*/,
-    const ARA::ARAContentTimeRange* /*range*/) {
-    return nullptr;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAAudioModificationRef audioModificationRef,
+    ARA::ARAContentType contentType,
+    const ARA::ARAContentTimeRange* range) {
+    return create_content_reader(
+        r, YaAra::AraContentObject::audio_modification,
+        reinterpret_cast<uint64_t>(audioModificationRef), contentType, range);
 }
 
 ARA::ARABool ARA_CALL
 AraDocumentControllerProxy::is_playback_region_content_available(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAPlaybackRegionRef /*playbackRegionRef*/,
-    ARA::ARAContentType /*contentType*/) {
-    return ARA::kARAFalse;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAPlaybackRegionRef playbackRegionRef,
+    ARA::ARAContentType contentType) {
+    return content_available(r, YaAra::AraContentObject::playback_region,
+                             reinterpret_cast<uint64_t>(playbackRegionRef),
+                             contentType);
 }
 
 ARA::ARAContentGrade ARA_CALL
 AraDocumentControllerProxy::get_playback_region_content_grade(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAPlaybackRegionRef /*playbackRegionRef*/,
-    ARA::ARAContentType /*contentType*/) {
-    return ARA::kARAContentGradeInitial;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAPlaybackRegionRef playbackRegionRef,
+    ARA::ARAContentType contentType) {
+    return content_grade(r, YaAra::AraContentObject::playback_region,
+                         reinterpret_cast<uint64_t>(playbackRegionRef),
+                         contentType);
 }
 
 ARA::ARAContentReaderRef ARA_CALL
 AraDocumentControllerProxy::create_playback_region_content_reader(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAPlaybackRegionRef /*playbackRegionRef*/,
-    ARA::ARAContentType /*contentType*/,
-    const ARA::ARAContentTimeRange* /*range*/) {
-    return nullptr;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAPlaybackRegionRef playbackRegionRef,
+    ARA::ARAContentType contentType,
+    const ARA::ARAContentTimeRange* range) {
+    return create_content_reader(r, YaAra::AraContentObject::playback_region,
+                                 reinterpret_cast<uint64_t>(playbackRegionRef),
+                                 contentType, range);
 }
 
 ARA::ARAInt32 ARA_CALL AraDocumentControllerProxy::get_content_reader_event_count(
@@ -829,10 +881,9 @@ ARA::ARAInt32 ARA_CALL AraDocumentControllerProxy::get_content_reader_event_coun
     ARA::ARAContentReaderRef contentReaderRef) {
     auto* p = self(r);
     return static_cast<ARA::ARAInt32>(
-        p->bridge_.send_mutually_recursive_message(
-            YaAra::GetContentReaderEventCountDC{
-                p->ara_dc_id_,
-                reinterpret_cast<uint64_t>(contentReaderRef)})
+        p->bridge_
+            .send_message(YaAra::GetContentReaderEventCountDC{
+                p->ara_dc_id_, reinterpret_cast<uint64_t>(contentReaderRef)})
             .value);
 }
 
@@ -851,122 +902,16 @@ AraDocumentControllerProxy::get_content_reader_data_for_event(
             content_type = it->second;
     }
     const auto response =
-        p->bridge_.send_mutually_recursive_message(
-            YaAra::GetContentReaderDataForEventDC{
-                p->ara_dc_id_,
-                handle,
-                static_cast<int32_t>(eventIndex),
-                static_cast<int32_t>(content_type)});
+        p->bridge_.send_message(YaAra::GetContentReaderDataForEventDC{
+            p->ara_dc_id_, handle, static_cast<int32_t>(eventIndex),
+            static_cast<int32_t>(content_type)});
     if (response.data.empty())
         return nullptr;
 
+    // Each reader keeps its own event, see `AraDecodedContentEvent`
     std::lock_guard lock(p->host_refs_mutex_);
-    auto& cache = p->content_reader_caches_[handle];
-    cache.last_event_data = response.data;
-    const auto& bytes = cache.last_event_data;
-
-    switch (content_type) {
-        case ARA::kARAContentTypeNotes:
-            if (bytes.size() >= sizeof(ARA::ARAContentNote)) {
-                cache.decoded_event.note = {};
-                std::memcpy(&cache.decoded_event.note, bytes.data(),
-                            sizeof(ARA::ARAContentNote));
-                return &cache.decoded_event.note;
-            }
-            break;
-        case ARA::kARAContentTypeTempoEntries:
-            if (bytes.size() >= sizeof(ARA::ARAContentTempoEntry)) {
-                cache.decoded_event.tempo = {};
-                std::memcpy(&cache.decoded_event.tempo, bytes.data(),
-                            sizeof(ARA::ARAContentTempoEntry));
-                return &cache.decoded_event.tempo;
-            }
-            break;
-        case ARA::kARAContentTypeBarSignatures:
-            if (bytes.size() >= sizeof(ARA::ARAContentBarSignature)) {
-                cache.decoded_event.bar = {};
-                std::memcpy(&cache.decoded_event.bar, bytes.data(),
-                            sizeof(ARA::ARAContentBarSignature));
-                return &cache.decoded_event.bar;
-            }
-            break;
-        case ARA::kARAContentTypeStaticTuning: {
-            const uint8_t* src = bytes.data();
-            const uint8_t* end = src + bytes.size();
-            ARA::ARAContentTuning& t = cache.decoded_event.tuning;
-            t = {};
-            auto read = [&](void* dst, size_t n) -> bool {
-                if (src + n > end) return false;
-                std::memcpy(dst, src, n);
-                src += n;
-                return true;
-            };
-            if (!read(&t.concertPitchFrequency, sizeof(t.concertPitchFrequency)) ||
-                !read(&t.tunings, sizeof(t.tunings)))
-                break;
-            uint32_t name_len = 0;
-            if (!read(&name_len, sizeof(name_len)))
-                break;
-            if (src + name_len > end)
-                break;
-            cache.decoded_chord_name.assign(
-                reinterpret_cast<const char*>(src), name_len);
-            src += name_len;
-            t.name = cache.decoded_chord_name.empty()
-                         ? nullptr
-                         : cache.decoded_chord_name.c_str();
-            return &t;
-        }
-        case ARA::kARAContentTypeKeySignatures: {
-            const uint8_t* src = bytes.data();
-            const uint8_t* end = src + bytes.size();
-            ARA::ARAContentKeySignature& k = cache.decoded_event.key;
-            k = {};
-            auto read = [&](void* dst, size_t n) -> bool {
-                if (src + n > end) return false;
-                std::memcpy(dst, src, n);
-                src += n;
-                return true;
-            };
-            if (!read(&k.root, sizeof(k.root)) ||
-                !read(&k.intervals, sizeof(k.intervals)))
-                break;
-            uint32_t name_len = 0;
-            if (!read(&name_len, sizeof(name_len)))
-                break;
-            if (src + name_len > end)
-                break;
-            cache.decoded_chord_name.assign(
-                reinterpret_cast<const char*>(src), name_len);
-            src += name_len;
-            k.name = cache.decoded_chord_name.empty()
-                         ? nullptr
-                         : cache.decoded_chord_name.c_str();
-            if (!read(&k.position, sizeof(k.position)))
-                break;
-            return &k;
-        }
-        case ARA::kARAContentTypeSheetChords:
-            if (bytes.size() >= sizeof(ARA::ARAContentChord)) {
-                cache.decoded_event.chord = {};
-                std::memcpy(&cache.decoded_event.chord, bytes.data(),
-                            sizeof(ARA::ARAContentChord));
-                if (bytes.size() > sizeof(ARA::ARAContentChord)) {
-                    cache.decoded_chord_name.assign(
-                        reinterpret_cast<const char*>(
-                            bytes.data() + sizeof(ARA::ARAContentChord)));
-                    cache.decoded_event.chord.name =
-                        cache.decoded_chord_name.c_str();
-                } else {
-                    cache.decoded_event.chord.name = nullptr;
-                }
-                return &cache.decoded_event.chord;
-            }
-            break;
-        default:
-            return bytes.data();
-    }
-    return nullptr;
+    return p->content_reader_events_[handle].decode(content_type,
+                                                    response.data);
 }
 
 void ARA_CALL AraDocumentControllerProxy::destroy_content_reader(
@@ -977,7 +922,7 @@ void ARA_CALL AraDocumentControllerProxy::destroy_content_reader(
     {
         std::lock_guard lock(p->host_refs_mutex_);
         p->content_reader_type_map_.erase(handle);
-        p->content_reader_caches_.erase(handle);
+        p->content_reader_events_.erase(handle);
     }
     p->bridge_.send_message(YaAra::DestroyContentReaderDC{
         p->ara_dc_id_,
@@ -1042,7 +987,7 @@ ARA::ARABool ARA_CALL AraDocumentControllerProxy::restore_objects_from_archive(
         ya_filter = std::move(f);
     }
 
-    auto result = p->bridge_.send_message(YaAra::RestoreObjectsFromArchive{
+    auto result = p->bridge_.send_mutually_recursive_message(YaAra::RestoreObjectsFromArchive{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(archiveReaderHostRef),
         std::move(ya_filter)});
@@ -1079,7 +1024,7 @@ ARA::ARABool ARA_CALL AraDocumentControllerProxy::store_objects_to_archive(
         ya_filter = std::move(f);
     }
 
-    auto result = p->bridge_.send_message(YaAra::StoreObjectsToArchive{
+    auto result = p->bridge_.send_mutually_recursive_message(YaAra::StoreObjectsToArchive{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(archiveWriterHostRef),
         std::move(ya_filter)});
@@ -1096,54 +1041,147 @@ ARA::ARABool ARA_CALL AraDocumentControllerProxy::store_objects_to_archive(
 
 ARA::ARAInt32 ARA_CALL
 AraDocumentControllerProxy::get_processing_algorithms_count(
-    ARA::ARADocumentControllerRef /*r*/) {
-    return 0;
+    ARA::ARADocumentControllerRef r) {
+    auto* p = self(r);
+    {
+        std::lock_guard lock(p->host_refs_mutex_);
+        if (p->processing_algorithms_) {
+            return static_cast<ARA::ARAInt32>(
+                p->processing_algorithms_->size());
+        }
+    }
+
+    // Not under the lock, since host callbacks take it too
+    auto algorithms =
+        p->bridge_
+            .send_message(
+                YaAra::GetProcessingAlgorithms{.ara_dc_id = p->ara_dc_id_})
+            .algorithms;
+
+    std::lock_guard lock(p->host_refs_mutex_);
+    if (!p->processing_algorithms_) {
+        p->processing_algorithms_ = std::move(algorithms);
+        // Built once, after the strings are in their final place
+        for (const auto& algorithm : *p->processing_algorithms_) {
+            ARA::ARAProcessingAlgorithmProperties properties{};
+            properties.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
+                ARAProcessingAlgorithmProperties, name);
+            properties.persistentID = algorithm.persistent_id.c_str();
+            properties.name = algorithm.name.c_str();
+            p->processing_algorithm_properties_.push_back(properties);
+        }
+    }
+
+    return static_cast<ARA::ARAInt32>(p->processing_algorithms_->size());
 }
 
 const ARA::ARAProcessingAlgorithmProperties* ARA_CALL
 AraDocumentControllerProxy::get_processing_algorithm_properties(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAInt32 /*algorithmIndex*/) {
-    return nullptr;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAInt32 algorithmIndex) {
+    auto* p = self(r);
+    const ARA::ARAInt32 count = get_processing_algorithms_count(r);
+    if (algorithmIndex < 0 || algorithmIndex >= count) {
+        return nullptr;
+    }
+
+    std::lock_guard lock(p->host_refs_mutex_);
+    return &p->processing_algorithm_properties_[static_cast<size_t>(
+        algorithmIndex)];
 }
 
 ARA::ARAInt32 ARA_CALL
 AraDocumentControllerProxy::get_processing_algorithm_for_audio_source(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAAudioSourceRef /*audioSourceRef*/) {
-    return 0;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAAudioSourceRef audioSourceRef) {
+    auto* p = self(r);
+    return p->bridge_
+        .send_message(YaAra::GetProcessingAlgorithmForAudioSource{
+            .ara_dc_id = p->ara_dc_id_,
+            .audio_source_ref = reinterpret_cast<uint64_t>(audioSourceRef)})
+        .value;
 }
 
 void ARA_CALL
 AraDocumentControllerProxy::request_processing_algorithm_for_audio_source(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAAudioSourceRef /*audioSourceRef*/,
-    ARA::ARAInt32 /*algorithmIndex*/) {}
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAAudioSourceRef audioSourceRef,
+    ARA::ARAInt32 algorithmIndex) {
+    auto* p = self(r);
+    p->bridge_.send_message(YaAra::RequestProcessingAlgorithmForAudioSource{
+        .ara_dc_id = p->ara_dc_id_,
+        .audio_source_ref = reinterpret_cast<uint64_t>(audioSourceRef),
+        .algorithm_index = algorithmIndex});
+}
 
 ARA::ARABool ARA_CALL AraDocumentControllerProxy::is_licensed_for_capabilities(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARABool /*runModalActivationDialogIfNeeded*/,
-    ARA::ARASize /*contentTypesCount*/,
-    const ARA::ARAContentType[] /*contentTypes*/,
-    ARA::ARAPlaybackTransformationFlags /*transformationFlags*/) {
-    return ARA::kARATrue;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARABool runModalActivationDialogIfNeeded,
+    ARA::ARASize contentTypesCount,
+    const ARA::ARAContentType contentTypes[],
+    ARA::ARAPlaybackTransformationFlags transformationFlags) {
+    auto* p = self(r);
+    std::vector<int32_t> content_types;
+    if (contentTypes) {
+        for (ARA::ARASize i = 0; i < contentTypesCount; ++i) {
+            content_types.push_back(static_cast<int32_t>(contentTypes[i]));
+        }
+    }
+
+    // The plugin may show an activation dialog here, which can take long and
+    // can need the host's GUI thread
+    return static_cast<ARA::ARABool>(
+        p->bridge_
+            .send_mutually_recursive_message(YaAra::IsLicensedForCapabilities{
+                .ara_dc_id = p->ara_dc_id_,
+                .run_modal_activation_dialog_if_needed =
+                    static_cast<int32_t>(runModalActivationDialogIfNeeded),
+                .content_types = std::move(content_types),
+                .transformation_flags =
+                    static_cast<int32_t>(transformationFlags)})
+            .value);
 }
 
 ARA::ARABool ARA_CALL
 AraDocumentControllerProxy::store_audio_source_to_audio_file_chunk(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAArchiveWriterHostRef /*archiveWriterHostRef*/,
-    ARA::ARAAudioSourceRef /*audioSourceRef*/,
-    ARA::ARAPersistentID* /*documentArchiveID*/,
-    ARA::ARABool* /*openAutomatically*/) {
-    return ARA::kARAFalse;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAArchiveWriterHostRef archiveWriterHostRef,
+    ARA::ARAAudioSourceRef audioSourceRef,
+    ARA::ARAPersistentID* documentArchiveID,
+    ARA::ARABool* openAutomatically) {
+    auto* p = self(r);
+    const auto response = p->bridge_.send_mutually_recursive_message(
+        YaAra::StoreAudioSourceToAudioFileChunk{
+            .ara_dc_id = p->ara_dc_id_,
+            .archive_writer_host_ref =
+                reinterpret_cast<uint64_t>(archiveWriterHostRef),
+            .audio_source_ref = reinterpret_cast<uint64_t>(audioSourceRef)});
+
+    std::lock_guard lock(p->host_refs_mutex_);
+    p->audio_file_chunk_archive_id_ = response.document_archive_id;
+    if (documentArchiveID) {
+        *documentArchiveID = p->audio_file_chunk_archive_id_.c_str();
+    }
+    if (openAutomatically) {
+        *openAutomatically =
+            static_cast<ARA::ARABool>(response.open_automatically);
+    }
+
+    return static_cast<ARA::ARABool>(response.result);
 }
 
 ARA::ARABool ARA_CALL
 AraDocumentControllerProxy::is_audio_modification_preserving_audio_source_signal(
-    ARA::ARADocumentControllerRef /*r*/,
-    ARA::ARAAudioModificationRef /*audioModificationRef*/) {
-    return ARA::kARAFalse;
+    ARA::ARADocumentControllerRef r,
+    ARA::ARAAudioModificationRef audioModificationRef) {
+    auto* p = self(r);
+    return static_cast<ARA::ARABool>(
+        p->bridge_
+            .send_message(YaAra::IsAudioModificationPreservingAudioSourceSignal{
+                .ara_dc_id = p->ara_dc_id_,
+                .audio_modification_ref =
+                    reinterpret_cast<uint64_t>(audioModificationRef)})
+            .value);
 }
 
 #endif  // WITH_ARA

@@ -246,17 +246,53 @@ struct HandleResponse {
 struct CreateDocumentController {
     using Response = std::variant<uint64_t, UniversalTResult>;
 
-    native_size_t instance_id;
     native_size_t ara_dc_id;
     std::string factory_id;
     YaAraDocumentProperties document_properties;
+    /**
+     * The API generation the host asked for in
+     * `initializeARAWithConfiguration()`, or 0 if it never called that. The
+     * Wine side initializes the plugin's factory with it before creating the
+     * document controller.
+     */
+    int32_t api_generation;
+    /**
+     * Which of the optional host interfaces the host provides. The plugin is
+     * only offered those.
+     */
+    bool has_content_access;
+    bool has_model_update;
+    bool has_playback_controller;
+    /**
+     * Whether the host's model update interface has the ARA 2.3
+     * `notifyDocumentDataChanged()`.
+     */
+    bool model_update_has_document_data_changed;
 
     template <typename S>
     void serialize(S& s) {
-        s.value8b(instance_id);
         s.value8b(ara_dc_id);
         s.text1b(factory_id, 4096);
         s.object(document_properties);
+        s.value4b(api_generation);
+        s.value1b(has_content_access);
+        s.value1b(has_model_update);
+        s.value1b(has_playback_controller);
+        s.value1b(model_update_has_document_data_changed);
+    }
+};
+
+/**
+ * Sent when the host calls `uninitializeARA()` on a factory.
+ */
+struct UninitializeAra {
+    using Response = Ack;
+
+    std::string factory_id;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.text1b(factory_id, 4096);
     }
 };
 
@@ -751,51 +787,85 @@ struct GetPlaybackRegionHeadAndTailTime {
 
 // -- Content queries (host queries plugin's DC for content) ------------------
 
-struct IsAudioSourceContentAvailableDC {
+/**
+ * The model graph objects a plugin can provide content for.
+ */
+enum class AraContentObject : uint8_t {
+    audio_source = 0,
+    audio_modification = 1,
+    playback_region = 2,
+};
+
+struct IsContentAvailableDC {
     using Response = Int32Response;
 
     native_size_t ara_dc_id;
-    uint64_t audio_source_ref;
+    AraContentObject object;
+    uint64_t object_ref;
     int32_t content_type;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(ara_dc_id);
-        s.value8b(audio_source_ref);
+        s.value1b(object);
+        s.value8b(object_ref);
         s.value4b(content_type);
     }
 };
 
-struct GetAudioSourceContentGradeDC {
+struct GetContentGradeDC {
     using Response = Int32Response;
 
     native_size_t ara_dc_id;
-    uint64_t audio_source_ref;
+    AraContentObject object;
+    uint64_t object_ref;
     int32_t content_type;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(ara_dc_id);
-        s.value8b(audio_source_ref);
+        s.value1b(object);
+        s.value8b(object_ref);
         s.value4b(content_type);
     }
 };
 
-struct CreateAudioSourceContentReaderDC {
-    using Response = Int32Response;
+/**
+ * The response is the plugin's content reader ref, or 0. That is a pointer on
+ * the Wine side, so it needs all 64 bits.
+ */
+struct CreateContentReaderDC {
+    using Response = HandleResponse;
 
     native_size_t ara_dc_id;
-    uint64_t audio_source_ref;
+    AraContentObject object;
+    uint64_t object_ref;
     int32_t content_type;
     std::optional<YaAraContentTimeRange> range;
 
     template <typename S>
     void serialize(S& s) {
         s.value8b(ara_dc_id);
-        s.value8b(audio_source_ref);
+        s.value1b(object);
+        s.value8b(object_ref);
         s.value4b(content_type);
         s.ext(range, bitsery::ext::InPlaceOptional{},
               [](S& s, YaAraContentTimeRange& v) { s.object(v); });
+    }
+};
+
+struct IsAudioSourceContentAnalysisIncompleteDC {
+    using Response = Int32Response;
+
+    native_size_t ara_dc_id;
+    uint64_t audio_source_ref;
+    int32_t content_type;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(ara_dc_id);
+        s.value8b(audio_source_ref);
+        s.value4b(content_type);
     }
 };
 
@@ -839,6 +909,126 @@ struct DestroyContentReaderDC {
     void serialize(S& s) {
         s.value8b(ara_dc_id);
         s.value8b(content_reader_ref);
+    }
+};
+
+// -- ARA 2.0 document controller calls ---------------------------------------
+
+struct YaAraProcessingAlgorithm {
+    std::string persistent_id;
+    std::string name;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.text1b(persistent_id, 4096);
+        s.text1b(name, 4096);
+    }
+};
+
+/**
+ * Fetches the whole list at once. The list belongs to the document controller
+ * and the native side keeps it for that long, since the host may hold on to
+ * the property structs.
+ */
+struct GetProcessingAlgorithms {
+    struct Response {
+        std::vector<YaAraProcessingAlgorithm> algorithms;
+
+        template <typename S>
+        void serialize(S& s) {
+            s.container(algorithms, 1024);
+        }
+    };
+
+    native_size_t ara_dc_id;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(ara_dc_id);
+    }
+};
+
+struct GetProcessingAlgorithmForAudioSource {
+    using Response = Int32Response;
+
+    native_size_t ara_dc_id;
+    uint64_t audio_source_ref;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(ara_dc_id);
+        s.value8b(audio_source_ref);
+    }
+};
+
+struct RequestProcessingAlgorithmForAudioSource {
+    using Response = Ack;
+
+    native_size_t ara_dc_id;
+    uint64_t audio_source_ref;
+    int32_t algorithm_index;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(ara_dc_id);
+        s.value8b(audio_source_ref);
+        s.value4b(algorithm_index);
+    }
+};
+
+struct IsLicensedForCapabilities {
+    using Response = Int32Response;
+
+    native_size_t ara_dc_id;
+    int32_t run_modal_activation_dialog_if_needed;
+    std::vector<int32_t> content_types;
+    int32_t transformation_flags;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(ara_dc_id);
+        s.value4b(run_modal_activation_dialog_if_needed);
+        s.container4b(content_types, 256);
+        s.value4b(transformation_flags);
+    }
+};
+
+struct StoreAudioSourceToAudioFileChunk {
+    struct Response {
+        int32_t result = 0;
+        std::string document_archive_id;
+        int32_t open_automatically = 0;
+
+        template <typename S>
+        void serialize(S& s) {
+            s.value4b(result);
+            s.text1b(document_archive_id, 4096);
+            s.value4b(open_automatically);
+        }
+    };
+
+    native_size_t ara_dc_id;
+    uint64_t archive_writer_host_ref;
+    uint64_t audio_source_ref;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(ara_dc_id);
+        s.value8b(archive_writer_host_ref);
+        s.value8b(audio_source_ref);
+    }
+};
+
+struct IsAudioModificationPreservingAudioSourceSignal {
+    using Response = Int32Response;
+
+    native_size_t ara_dc_id;
+    uint64_t audio_modification_ref;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(ara_dc_id);
+        s.value8b(audio_modification_ref);
     }
 };
 

@@ -140,8 +140,16 @@ AraHostInstanceProxy::AraHostInstanceProxy(native_size_t ara_dc_id,
         reinterpret_cast<ARA::ARAPlaybackControllerHostRef>(this);
 }
 
-ARA::ARADocumentControllerHostInstance
-AraHostInstanceProxy::build_host_instance() const noexcept {
+ARA::ARADocumentControllerHostInstance AraHostInstanceProxy::build_host_instance(
+    const YaAra::CreateDocumentController& request) noexcept {
+    // A plugin may change its behaviour depending on whether the host offers
+    // these, for instance by showing transport controls
+    if (!request.model_update_has_document_data_changed) {
+        model_update_iface.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
+            ARAModelUpdateControllerInterface,
+            notifyPlaybackRegionContentChanged);
+    }
+
     ARA::ARADocumentControllerHostInstance inst{};
     inst.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
         ARADocumentControllerHostInstance, playbackControllerInterface);
@@ -155,6 +163,19 @@ AraHostInstanceProxy::build_host_instance() const noexcept {
     inst.modelUpdateControllerInterface = &model_update_iface;
     inst.playbackControllerHostRef = playback_host_ref;
     inst.playbackControllerInterface = &playback_iface;
+    if (!request.has_content_access) {
+        inst.contentAccessControllerHostRef = nullptr;
+        inst.contentAccessControllerInterface = nullptr;
+    }
+    if (!request.has_model_update) {
+        inst.modelUpdateControllerHostRef = nullptr;
+        inst.modelUpdateControllerInterface = nullptr;
+    }
+    if (!request.has_playback_controller) {
+        inst.playbackControllerHostRef = nullptr;
+        inst.playbackControllerInterface = nullptr;
+    }
+
     return inst;
 }
 
@@ -514,92 +535,24 @@ const void* ARA_CALL AraHostInstanceProxy::get_content_reader_data_for_event(
     ARA::ARAInt32 index) {
     auto* p = proxy_from_content_access(h);
     const uint64_t id = reinterpret_cast<uint64_t>(reader);
-    int32_t content_type = 0;
+    ARA::ARAContentType content_type = 0;
     {
         std::lock_guard lock(p->content_reader_type_map_mutex_);
         auto type_it = p->content_reader_type_map_.find(id);
         if (type_it != p->content_reader_type_map_.end())
-            content_type = static_cast<int32_t>(type_it->second);
+            content_type = type_it->second;
     }
-    auto resp = p->bridge_.send_message(
+
+    const auto response = p->bridge_.send_message(
         YaAra::HostCallback::GetContentReaderDataForEvent{
-            p->ara_dc_id_,
-            id,
-            index,
-            content_type});
-    std::lock_guard lock(p->last_event_mutex_);
-    p->last_event_data_ = std::move(resp.data);
-    if (p->last_event_data_.empty())
+            p->ara_dc_id_, id, index, static_cast<int32_t>(content_type)});
+    if (response.data.empty())
         return nullptr;
-    const uint8_t* src = p->last_event_data_.data();
-    const uint8_t* end = src + p->last_event_data_.size();
-    auto read = [&](void* dst, size_t n) -> bool {
-        if (src + n > end) return false;
-        std::memcpy(dst, src, n);
-        src += n;
-        return true;
-    };
-    if (content_type ==
-        static_cast<int32_t>(ARA::kARAContentTypeStaticTuning)) {
-        p->last_tuning_ = {};
-        ARA::ARAContentTuning& t = p->last_tuning_;
-        if (!read(&t.concertPitchFrequency, sizeof(t.concertPitchFrequency)) ||
-            !read(&t.tunings, sizeof(t.tunings)))
-            return nullptr;
-        uint32_t name_len = 0;
-        if (!read(&name_len, sizeof(name_len)))
-            return nullptr;
-        if (src + name_len > end)
-            return nullptr;
-        p->last_chord_name_.assign(reinterpret_cast<const char*>(src), name_len);
-        src += name_len;
-        t.name = p->last_chord_name_.empty() ? nullptr
-                                              : p->last_chord_name_.c_str();
-        return &t;
-    }
-    if (content_type ==
-        static_cast<int32_t>(ARA::kARAContentTypeKeySignatures)) {
-        p->last_key_sig_ = {};
-        ARA::ARAContentKeySignature& k = p->last_key_sig_;
-        if (!read(&k.root, sizeof(k.root)) ||
-            !read(&k.intervals, sizeof(k.intervals)))
-            return nullptr;
-        uint32_t name_len = 0;
-        if (!read(&name_len, sizeof(name_len)))
-            return nullptr;
-        if (src + name_len > end)
-            return nullptr;
-        p->last_chord_name_.assign(reinterpret_cast<const char*>(src), name_len);
-        src += name_len;
-        k.name = p->last_chord_name_.empty() ? nullptr
-                                              : p->last_chord_name_.c_str();
-        if (!read(&k.position, sizeof(k.position)))
-            return nullptr;
-        return &k;
-    }
-    if (content_type ==
-        static_cast<int32_t>(ARA::kARAContentTypeSheetChords)) {
-        ARA::ARAContentChord chord{};
-        uint32_t name_len = 0;
-        if (!read(&chord.root, sizeof(chord.root)) ||
-            !read(&chord.bass, sizeof(chord.bass)) ||
-            !read(&chord.intervals, sizeof(chord.intervals)) ||
-            !read(&name_len, sizeof(name_len)))
-            return nullptr;
-        if (src + name_len > end)
-            return nullptr;
-        p->last_chord_name_.assign(
-            reinterpret_cast<const char*>(src), name_len);
-        src += name_len;
-        chord.name = p->last_chord_name_.empty()
-                         ? nullptr
-                         : p->last_chord_name_.c_str();
-        if (!read(&chord.position, sizeof(chord.position)))
-            return nullptr;
-        p->last_chord_ = chord;
-        return &p->last_chord_;
-    }
-    return p->last_event_data_.data();
+
+    // The pointer has to stay valid until the plugin reads from this same
+    // reader again, so every reader decodes into its own storage
+    std::lock_guard lock(p->last_event_mutex_);
+    return p->content_reader_events_[id].decode(content_type, response.data);
 }
 
 void ARA_CALL AraHostInstanceProxy::destroy_content_reader(
@@ -610,6 +563,10 @@ void ARA_CALL AraHostInstanceProxy::destroy_content_reader(
     {
         std::lock_guard lock(p->content_reader_type_map_mutex_);
         p->content_reader_type_map_.erase(id);
+    }
+    {
+        std::lock_guard lock(p->last_event_mutex_);
+        p->content_reader_events_.erase(id);
     }
     p->bridge_.send_message(YaAra::HostCallback::DestroyContentReader{
         p->ara_dc_id_, id});

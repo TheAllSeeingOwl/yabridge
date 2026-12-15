@@ -17,6 +17,7 @@
 #include "vst3.h"
 
 #include <bitset>
+#include <iostream>
 #include <cstring>
 
 #include "vst3-impls/component-handler-proxy.h"
@@ -36,6 +37,26 @@
 // The function is present in kernel32.dll on Wine 7+.
 extern "C" WINBASEAPI BOOL WINAPI
 SetThreadStackGuarantee(ULONG* StackSizeInBytes);
+
+namespace {
+
+/**
+ * The assert function the plugin gets through `initializeARAWithConfiguration()`.
+ * The ARA spec requires a pointer to one, which may hold a null pointer in
+ * release builds. Plugins built with their assertions on call this when they
+ * catch the host breaking a rule, which is worth seeing in the log.
+ */
+void ARA_CALL log_ara_assertion(ARA::ARAAssertCategory category,
+                                const void* problematic_argument,
+                                const char* diagnosis) {
+    std::cerr << "ARA assertion in the plugin (category " << category
+              << ", argument " << problematic_argument
+              << "): " << (diagnosis ? diagnosis : "") << std::endl;
+}
+
+ARA::ARAAssertFunction ara_assert_function = log_ara_assertion;
+
+}  // namespace
 #endif
 
 /**
@@ -155,13 +176,13 @@ void Vst3Bridge::run() {
 #endif
 
 #ifdef WITH_ARA
-    const auto resolve_dc =
-        [&](native_size_t ara_dc_id) -> AraDocumentControllerInstance* {
+    const auto resolve_dc = [&](native_size_t ara_dc_id)
+        -> std::shared_ptr<AraDocumentControllerInstance> {
         std::lock_guard lock(ara_document_controllers_mutex_);
         auto it = ara_document_controllers_.find(ara_dc_id);
         if (it == ara_document_controllers_.end())
             return nullptr;
-        return it->second.get();
+        return it->second;
     };
 
     // All ARA document controller interface calls must run on the GUI thread
@@ -1679,39 +1700,56 @@ void Vst3Bridge::run() {
 #ifdef WITH_ARA
         [&](YaPlugInEntryPoint::GetFactory& request)
             -> YaPlugInEntryPoint::GetFactory::Response {
-            const auto& [instance, _] = get_instance(request.instance_id);
-            // IPlugInEntryPoint exposes getFactory(); IPlugInEntryPoint2 does not.
-            // For IPlugInEntryPoint2-only plugins, fall back to scanning the
-            // module factory for a matching IMainFactory class.
-            const ARA::ARAFactory* factory = nullptr;
-            if (instance.interfaces.plug_in_entry_point) {
-                factory = instance.interfaces.plug_in_entry_point->getFactory();
-            } else if (instance.interfaces.plug_in_entry_point_2) {
-                Steinberg::IPtr<Steinberg::IPluginFactory> plug_factory(
-                    module_->getFactory().get());
-                if (plug_factory) {
-                    const int32_t count = plug_factory->countClasses();
-                    for (int32_t i = 0; i < count && !factory; ++i) {
-                        Steinberg::PClassInfo ci{};
-                        if (plug_factory->getClassInfo(i, &ci) !=
-                            Steinberg::kResultOk)
-                            continue;
-                        if (strcmp(ci.category, kARAMainFactoryClass) != 0)
-                            continue;
-                        ARA::IMainFactory* mf = nullptr;
-                        plug_factory->createInstance(
-                            ci.cid, ARA::IMainFactory::iid.toTUID(),
-                            reinterpret_cast<void**>(&mf));
-                        if (mf) {
-                            factory = mf->getFactory();
-                            mf->release();
-                        }
+            // `IPlugInEntryPoint` has `getFactory()`. A plugin that only
+            // implements `IPlugInEntryPoint2` provides its factory through its
+            // main factory class.
+            {
+                const auto& [instance, _] = get_instance(request.instance_id);
+                if (instance.interfaces.plug_in_entry_point) {
+                    const ARA::ARAFactory* factory =
+                        instance.interfaces.plug_in_entry_point->getFactory();
+                    if (factory) {
+                        return from_ara_factory(factory);
                     }
+                    return UniversalTResult(Steinberg::kResultFalse);
+                }
+                if (!instance.interfaces.plug_in_entry_point_2) {
+                    return UniversalTResult(Steinberg::kResultFalse);
                 }
             }
-            if (factory) {
-                return from_ara_factory(factory);
+
+            std::lock_guard lock(ara_factories_mutex_);
+            Steinberg::IPtr<Steinberg::IPluginFactory> plugin_factory(
+                module_->getFactory().get());
+            const int32_t count = plugin_factory ? plugin_factory->countClasses() : 0;
+            for (int32_t i = 0; i < count; ++i) {
+                Steinberg::PClassInfo class_info{};
+                if (plugin_factory->getClassInfo(i, &class_info) !=
+                        Steinberg::kResultOk ||
+                    strcmp(class_info.category, kARAMainFactoryClass) != 0) {
+                    continue;
+                }
+
+                ARA::IMainFactory* main_factory_ptr = nullptr;
+                plugin_factory->createInstance(
+                    class_info.cid, ARA::IMainFactory::iid.toTUID(),
+                    reinterpret_cast<void**>(&main_factory_ptr));
+                if (!main_factory_ptr) {
+                    continue;
+                }
+
+                // The factory struct belongs to the main factory object, so
+                // that object is kept for later document controllers
+                Steinberg::IPtr<ARA::IMainFactory> main_factory(
+                    main_factory_ptr, false);
+                if (const ARA::ARAFactory* factory = main_factory->getFactory()) {
+                    YaAraFactory result = from_ara_factory(factory);
+                    ara_main_factories_.try_emplace(result.factoryID,
+                                                    main_factory);
+                    return result;
+                }
             }
+
             return UniversalTResult(Steinberg::kResultFalse);
         },
         [&](YaPlugInEntryPoint::BindToDocumentControllerWithRoles& request)
@@ -1720,7 +1758,7 @@ void Vst3Bridge::run() {
             // document controller ref from the map.
             ARA::ARADocumentControllerRef dc_ref = nullptr;
             {
-                auto* dc = resolve_dc(request.ara_dc_id);
+                auto dc = resolve_dc(request.ara_dc_id);
                 if (dc)
                     dc_ref = dc->dc_ref;
             }
@@ -1769,7 +1807,7 @@ void Vst3Bridge::run() {
                                    std::to_string(request.instance_id) +
                                    " - " + unavailable_interface + " unavailable");
                         return nullptr;
-                    })
+                    }, true)
                     .get();
 
             if (!ext) {
@@ -1781,7 +1819,7 @@ void Vst3Bridge::run() {
                     auto [instance, _] = get_instance(request.instance_id);
                     instance.ara_extension_instance.store(
                         ext, std::memory_order_release);
-                })
+                }, true)
                 .get();
 
             return YaAraPlugInExtensionInstance{
@@ -1801,201 +1839,157 @@ void Vst3Bridge::run() {
             Steinberg::TUID cid;
             ArrayUID wine_cid = request.cid.get_wine_uid();
             std::copy(wine_cid.begin(), wine_cid.end(), cid);
-
             Steinberg::FUnknownPtr<Steinberg::IPluginFactory> factory(
                 module_->getFactory().get());
             if (!factory) {
                 return UniversalTResult(Steinberg::kResultFalse);
             }
 
-            ARA::IMainFactory* main_factory = nullptr;
+            ARA::IMainFactory* main_factory_ptr = nullptr;
             factory->createInstance(cid, ARA::IMainFactory::iid.toTUID(),
-                                    reinterpret_cast<void**>(&main_factory));
-            if (!main_factory) {
+                                    reinterpret_cast<void**>(&main_factory_ptr));
+            if (!main_factory_ptr) {
                 return UniversalTResult(Steinberg::kResultFalse);
             }
 
+            Steinberg::IPtr<ARA::IMainFactory> main_factory(main_factory_ptr,
+                                                            false);
             const ARA::ARAFactory* ara_factory = main_factory->getFactory();
-
             if (!ara_factory) {
-                main_factory->release();
                 return UniversalTResult(Steinberg::kResultFalse);
             }
 
-            auto result = from_ara_factory(ara_factory);
-            main_factory->release();
+            // Kept, since the document controllers are created through it
+            YaAraFactory result = from_ara_factory(ara_factory);
+            std::lock_guard lock(ara_factories_mutex_);
+            ara_main_factories_.try_emplace(result.factoryID, main_factory);
+
             return result;
         },
         [&](const YaAra::CreateDocumentController& request)
             -> YaAra::CreateDocumentController::Response {
-            const ARA::ARAFactory* ara_factory = nullptr;
-            if (request.instance_id != 0) {
-                const auto& [instance, _] =
-                    get_instance(request.instance_id);
-                if (instance.interfaces.plug_in_entry_point) {
-                    ara_factory =
-                        instance.interfaces.plug_in_entry_point->getFactory();
-                } else if (instance.interfaces.plug_in_entry_point_2) {
-                    // IPlugInEntryPoint2 has no getFactory(); scan for a
-                    // matching IMainFactory class in the module factory.
-                    Steinberg::IPtr<Steinberg::IPluginFactory> plug_factory(
-                        module_->getFactory().get());
-                    if (plug_factory) {
-                        const int32_t count = plug_factory->countClasses();
-                        for (int32_t i = 0; i < count && !ara_factory; ++i) {
-                            Steinberg::PClassInfo ci{};
-                            if (plug_factory->getClassInfo(i, &ci) !=
-                                Steinberg::kResultOk)
-                                continue;
-                            if (strcmp(ci.category, kARAMainFactoryClass) != 0)
-                                continue;
-                            auto cached =
-                                ara_main_factories_.find(request.factory_id);
-                            if (cached != ara_main_factories_.end()) {
-                                ara_factory = cached->second->getFactory();
-                                break;
-                            }
-                            ARA::IMainFactory* mf = nullptr;
-                            plug_factory->createInstance(
-                                ci.cid, ARA::IMainFactory::iid.toTUID(),
-                                reinterpret_cast<void**>(&mf));
-                            if (mf) {
-                                const ARA::ARAFactory* f = mf->getFactory();
-                                if (f &&
-                                    request.factory_id == f->factoryID) {
-                                    ara_main_factories_.emplace(
-                                        request.factory_id,
-                                        Steinberg::IPtr<ARA::IMainFactory>(
-                                            mf, false));
-                                    ara_factory = f;
-                                } else {
-                                    mf->release();
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                // Check if we already have a cached IMainFactory for this
-                // factory_id. The IMainFactory must be kept alive because the
-                // ARAFactory* pointer it returns is owned by it.
-                auto cached = ara_main_factories_.find(request.factory_id);
-                if (cached != ara_main_factories_.end()) {
-                    ara_factory = cached->second->getFactory();
-                } else {
-                    Steinberg::IPtr<Steinberg::IPluginFactory> factory(
-                        module_->getFactory().get());
-                    if (factory) {
-                        const int32_t count = factory->countClasses();
-                        for (int32_t i = 0; i < count && !ara_factory; ++i) {
-                            Steinberg::PClassInfo ci{};
-                            if (factory->getClassInfo(i, &ci) !=
-                                Steinberg::kResultOk)
-                                continue;
-                            if (strcmp(ci.category, kARAMainFactoryClass) != 0)
-                                continue;
-                            ARA::IMainFactory* mf = nullptr;
-                            factory->createInstance(
-                                ci.cid, ARA::IMainFactory::iid.toTUID(),
-                                reinterpret_cast<void**>(&mf));
-                            if (mf) {
-                                const ARA::ARAFactory* f = mf->getFactory();
-                                if (f && request.factory_id == f->factoryID) {
-                                    // Store with IPtr (addRefs) then transfer
-                                    // ownership to the cache. mf already has
-                                    // refcount=1 from createInstance.
-                                    ara_main_factories_.emplace(
-                                        request.factory_id,
-                                        Steinberg::IPtr<ARA::IMainFactory>(
-                                            mf, false));
-                                    ara_factory = f;
-                                } else {
-                                    mf->release();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!ara_factory) {
-                logger_.log(
-                    "WARNING: CreateDocumentController: could not find "
-                    "ARAFactory for factory_id=\"" +
-                    request.factory_id + "\" (instance_id=" +
-                    std::to_string(request.instance_id) + ")");
-                return UniversalTResult(Steinberg::kResultFalse);
-            }
-
-            // ARA requires initializeARAWithConfiguration() before the first
-            // createDocumentControllerWithDocument() call. Call it once per factory ID.
-            if (ara_initialized_factories_.find(request.factory_id) ==
-                ara_initialized_factories_.end()) {
-                // Pick the highest API generation the factory supports, capped
-                // at kARAAPIGeneration_2_0_Final (the highest we implement).
-                ARA::ARAAPIGeneration desired =
-                    ARA::kARAAPIGeneration_2_0_Final;
-                if (desired > ara_factory->highestSupportedApiGeneration)
-                    desired = ara_factory->highestSupportedApiGeneration;
-
-                ARA::ARAInterfaceConfiguration cfg{};
-                cfg.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
-                    ARAInterfaceConfiguration, assertFunctionAddress);
-                cfg.desiredApiGeneration = desired;
-                cfg.assertFunctionAddress = nullptr;
-                ara_factory->initializeARAWithConfiguration(&cfg);
-                ara_initialized_factories_.insert(request.factory_id);
-            }
-
-            auto dc_instance = std::make_unique<AraDocumentControllerInstance>(
+            auto dc_instance = std::make_shared<AraDocumentControllerInstance>(
                 nullptr, request.ara_dc_id, *this);
-
             dc_instance->host_instance =
-                dc_instance->host_proxy.build_host_instance();
+                dc_instance->host_proxy.build_host_instance(request);
 
-            ARA::ARADocumentProperties props{};
-            props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
-                ARADocumentProperties, name);
-            const std::string& doc_name =
-                request.document_properties.name;
-            props.name = doc_name.empty() ? nullptr : doc_name.c_str();
+            ARA::ARADocumentProperties properties{};
+            properties.structSize =
+                ARA_IMPLEMENTED_STRUCT_SIZE(ARADocumentProperties, name);
+            properties.name = request.document_properties.name.empty()
+                                  ? nullptr
+                                  : request.document_properties.name.c_str();
 
-            // Insert into the map before calling createDocumentControllerWithDocument
-            // so that any host callbacks fired during construction can resolve ara_dc_id.
-            AraDocumentControllerInstance* dc_ptr;
+            // Registered first, since the plugin may already call back into
+            // the host while it creates the document controller
             {
                 std::lock_guard lock(ara_document_controllers_mutex_);
-                auto& slot = ara_document_controllers_[request.ara_dc_id];
-                slot = std::move(dc_instance);
-                dc_ptr = slot.get();
+                ara_document_controllers_[request.ara_dc_id] = dc_instance;
             }
 
+            // Finding, initializing and using the factory all happen on the
+            // GUI thread, like every other document controller call
             const ARA::ARADocumentControllerInstance* result =
-                main_context_.run_in_context(
-                    [&]() -> const ARA::ARADocumentControllerInstance* {
-                        return ara_factory->createDocumentControllerWithDocument(
-                            &dc_ptr->host_instance, &props);
-                    }).get();
+                main_context_
+                    .run_in_context(
+                        [&]() -> const ARA::ARADocumentControllerInstance* {
+                            std::lock_guard lock(ara_factories_mutex_);
+                            const ARA::ARAFactory* factory =
+                                find_ara_factory(request.factory_id);
+                            if (!factory) {
+                                logger_.log(
+                                    "WARNING: Could not find the ARA "
+                                    "factory \"" +
+                                    request.factory_id + "\"");
+                                return nullptr;
+                            }
+
+                            // The generation the host asked for. A host that
+                            // never called `initializeARAWithConfiguration()`
+                            // gets the first ARA 2 generation the plugin has.
+                            ARA::ARAAPIGeneration generation =
+                                request.api_generation != 0
+                                    ? request.api_generation
+                                    : std::min<ARA::ARAAPIGeneration>(
+                                          factory->highestSupportedApiGeneration,
+                                          ARA::kARAAPIGeneration_2_0_Final);
+                            generation = std::min(generation,
+                                                  yabridge_ara_api_generation);
+
+                            auto initialized =
+                                ara_initialized_factories_.find(
+                                    request.factory_id);
+                            if (initialized !=
+                                    ara_initialized_factories_.end() &&
+                                initialized->second != generation) {
+                                factory->uninitializeARA();
+                                ara_initialized_factories_.erase(initialized);
+                                initialized = ara_initialized_factories_.end();
+                            }
+                            if (initialized ==
+                                ara_initialized_factories_.end()) {
+                                ARA::ARAInterfaceConfiguration configuration{};
+                                configuration.structSize =
+                                    ARA_IMPLEMENTED_STRUCT_SIZE(
+                                        ARAInterfaceConfiguration,
+                                        assertFunctionAddress);
+                                configuration.desiredApiGeneration = generation;
+                                configuration.assertFunctionAddress =
+                                    &ara_assert_function;
+                                factory->initializeARAWithConfiguration(
+                                    &configuration);
+                                ara_initialized_factories_.emplace(
+                                    request.factory_id, generation);
+                            }
+
+                            return factory
+                                ->createDocumentControllerWithDocument(
+                                    &dc_instance->host_instance, &properties);
+                        },
+                        true)
+                    .get();
 
             if (!result) {
                 logger_.log(
                     "WARNING: createDocumentControllerWithDocument() returned "
                     "null for factory_id=\"" +
-                    request.factory_id + "\" (instance_id=" +
-                    std::to_string(request.instance_id) + ")");
+                    request.factory_id + "\"");
                 std::lock_guard lock(ara_document_controllers_mutex_);
                 ara_document_controllers_.erase(request.ara_dc_id);
                 return UniversalTResult(Steinberg::kResultFalse);
             }
 
-            dc_ptr->dc_ref = result->documentControllerRef;
-            dc_ptr->dc_instance = result;
+            dc_instance->dc_ref = result->documentControllerRef;
+            dc_instance->dc_instance = result;
 
             return static_cast<uint64_t>(request.ara_dc_id);
         },
+        [&](const YaAra::UninitializeAra& request)
+            -> YaAra::UninitializeAra::Response {
+            main_context_
+                .run_in_context(
+                    [&]() {
+                        std::lock_guard lock(ara_factories_mutex_);
+                        const auto initialized =
+                            ara_initialized_factories_.find(request.factory_id);
+                        if (initialized == ara_initialized_factories_.end()) {
+                            return;
+                        }
+
+                        if (const ARA::ARAFactory* factory =
+                                find_ara_factory(request.factory_id)) {
+                            factory->uninitializeARA();
+                        }
+                        ara_initialized_factories_.erase(initialized);
+                    },
+                    true)
+                .wait();
+
+            return Ack{};
+        },
         [&](const YaAra::DestroyDocumentController& request)
             -> YaAra::DestroyDocumentController::Response {
-            std::unique_ptr<AraDocumentControllerInstance> entry;
+            std::shared_ptr<AraDocumentControllerInstance> entry;
             {
                 std::lock_guard lock(ara_document_controllers_mutex_);
                 auto it =
@@ -2010,43 +2004,35 @@ void Vst3Bridge::run() {
                 ara_document_controllers_.erase(it);
             }
             if (entry && entry->dc_instance) {
-                if (main_context_.is_gui_thread()) {
-                    entry->dc_instance->documentControllerInterface
-                        ->destroyDocumentController(
-                            entry->dc_instance->documentControllerRef);
-                } else {
-                    main_context_
-                        .run_in_context([&entry]() {
-                            entry->dc_instance->documentControllerInterface
-                                ->destroyDocumentController(
-                                    entry->dc_instance->documentControllerRef);
-                        })
-                        .get();
-                }
+                // The same path as every other document controller call, so
+                // this also reaches a plugin that sits in a dialog loop
+                dc_call(entry.get(), [](auto* iface, auto dcr) {
+                    iface->destroyDocumentController(dcr);
+                });
             }
             return Ack{};
         },
         [&](const YaAra::BeginEditing& r) -> YaAra::BeginEditing::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (dc && dc->dc_instance)
-                dc_call(dc, [](auto* iface, auto dcr) {
+                dc_call(dc.get(), [](auto* iface, auto dcr) {
                     iface->beginEditing(dcr);
                 });
             return Ack{};
         },
         [&](const YaAra::EndEditing& r) -> YaAra::EndEditing::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (dc && dc->dc_instance)
-                dc_call(dc, [](auto* iface, auto dcr) {
+                dc_call(dc.get(), [](auto* iface, auto dcr) {
                     iface->endEditing(dcr);
                 });
             return Ack{};
         },
         [&](const YaAra::NotifyModelUpdates& r)
             -> YaAra::NotifyModelUpdates::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (dc && dc->dc_instance)
-                dc_call(dc, [this](auto* iface, auto dcr) {
+                dc_call(dc.get(), [this](auto* iface, auto dcr) {
                     main_context_.mark_ara_call_periodic();
                     iface->notifyModelUpdates(dcr);
                 });
@@ -2054,11 +2040,11 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UpdateDocumentProperties& r)
             -> YaAra::UpdateDocumentProperties::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const std::string name = r.properties.name;
-            dc_call(dc, [&name](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&name](auto* iface, auto dcr) {
                 ARA::ARADocumentProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
                     ARADocumentProperties, name);
@@ -2069,7 +2055,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::AddMusicalContext& r)
             -> YaAra::AddMusicalContext::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
             const std::string name_s = r.properties.name.value_or(std::string{});
@@ -2077,7 +2063,7 @@ void Vst3Bridge::run() {
             const auto host_ref = r.host_ref;
             const auto order_index = r.properties.order_index;
             const auto color_opt = r.properties.color;
-            auto* ref = dc_call(dc, [&](auto* iface, auto dcr)
+            auto* ref = dc_call(dc.get(), [&](auto* iface, auto dcr)
                                     -> ARA::ARAMusicalContextRef {
                 ARA::ARAMusicalContextProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
@@ -2100,7 +2086,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UpdateMusicalContextProperties& r)
             -> YaAra::UpdateMusicalContextProperties::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const std::string name_s = r.properties.name.value_or(std::string{});
@@ -2108,7 +2094,7 @@ void Vst3Bridge::run() {
             const auto musical_context_ref = r.musical_context_ref;
             const auto order_index = r.properties.order_index;
             const auto color_opt = r.properties.color;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 ARA::ARAMusicalContextProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
                     ARAMusicalContextProperties, color);
@@ -2129,13 +2115,13 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UpdateMusicalContextContent& r)
             -> YaAra::UpdateMusicalContextContent::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto musical_context_ref = r.musical_context_ref;
             const auto range_opt = r.range;
             const auto flags = r.flags;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 ARA::ARAContentTimeRange range_s{};
                 const ARA::ARAContentTimeRange* range_ptr = nullptr;
                 if (range_opt) {
@@ -2153,11 +2139,11 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::RemoveMusicalContext& r)
             -> YaAra::RemoveMusicalContext::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto musical_context_ref = r.musical_context_ref;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->destroyMusicalContext(
                     dcr,
                     reinterpret_cast<ARA::ARAMusicalContextRef>(
@@ -2167,7 +2153,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::AddRegionSequence& r)
             -> YaAra::AddRegionSequence::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
             const auto host_ref = r.host_ref;
@@ -2175,7 +2161,7 @@ void Vst3Bridge::run() {
             const auto musical_ctx_ref = r.properties.musical_context_ref;
             const auto color_opt = r.properties.color;
             const std::optional<std::string> name_opt = r.properties.name;
-            auto* ref = dc_call(dc, [&](auto* iface, auto dcr)
+            auto* ref = dc_call(dc.get(), [&](auto* iface, auto dcr)
                                     -> ARA::ARARegionSequenceRef {
                 ARA::ARARegionSequenceProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
@@ -2200,7 +2186,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UpdateRegionSequenceProperties& r)
             -> YaAra::UpdateRegionSequenceProperties::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto region_sequence_ref = r.region_sequence_ref;
@@ -2208,7 +2194,7 @@ void Vst3Bridge::run() {
             const auto musical_ctx_ref = r.properties.musical_context_ref;
             const auto color_opt = r.properties.color;
             const std::optional<std::string> name_opt = r.properties.name;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 ARA::ARARegionSequenceProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
                     ARARegionSequenceProperties, color);
@@ -2231,11 +2217,11 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::RemoveRegionSequence& r)
             -> YaAra::RemoveRegionSequence::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto region_sequence_ref = r.region_sequence_ref;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->destroyRegionSequence(
                     dcr,
                     reinterpret_cast<ARA::ARARegionSequenceRef>(
@@ -2245,14 +2231,29 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::AddAudioSource& r)
             -> YaAra::AddAudioSource::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
+            // The restore the host started earlier reaches the plugin now, see
+            // `BeginRestoringDocumentFromArchive`
+            if (dc->pending_restore_reader) {
+                const uint64_t archive_reader = *dc->pending_restore_reader;
+                dc->pending_restore_reader.reset();
+                dc_call(dc.get(), [&](auto* iface, auto dcr) {
+                    if (!iface->beginRestoringDocumentFromArchive(
+                            dcr, reinterpret_cast<ARA::ARAArchiveReaderHostRef>(
+                                     archive_reader))) {
+                        logger_.log(
+                            "WARNING: The plugin could not begin restoring "
+                            "the ARA document from the host's archive");
+                    }
+                });
+            }
             const uint64_t host_ref = r.host_ref;
             const std::string name_s = r.properties.name.value_or(std::string{});
             const bool has_name = r.properties.name.has_value();
             const auto props_copy = r.properties;
-            auto* ref = dc_call(dc, [&](auto* iface, auto dcr)
+            auto* ref = dc_call(dc.get(), [&](auto* iface, auto dcr)
                                     -> ARA::ARAAudioSourceRef {
                 ARA::ARAAudioSourceProperties props{};
                 Steinberg::Vst::SpeakerArrangement speaker_arr{};
@@ -2296,14 +2297,14 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UpdateAudioSourceProperties& r)
             -> YaAra::UpdateAudioSourceProperties::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const uint64_t audio_source_ref = r.audio_source_ref;
             const std::string name_s = r.properties.name.value_or(std::string{});
             const bool has_name = r.properties.name.has_value();
             const auto props_copy = r.properties;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 ARA::ARAAudioSourceProperties props{};
                 Steinberg::Vst::SpeakerArrangement speaker_arr{};
                 if (props_copy.channel_arrangement &&
@@ -2343,13 +2344,13 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UpdateAudioSourceContent& r)
             -> YaAra::UpdateAudioSourceContent::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto audio_source_ref = r.audio_source_ref;
             const auto range_opt = r.range;
             const auto flags = r.flags;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 ARA::ARAContentTimeRange range_s{};
                 const ARA::ARAContentTimeRange* range_ptr = nullptr;
                 if (range_opt) {
@@ -2366,12 +2367,12 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::EnableAudioSourceSamplesAccess& r)
             -> YaAra::EnableAudioSourceSamplesAccess::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto audio_source_ref = r.audio_source_ref;
             const auto enable = r.enable;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->enableAudioSourceSamplesAccess(
                     dcr,
                     reinterpret_cast<ARA::ARAAudioSourceRef>(audio_source_ref),
@@ -2381,12 +2382,12 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::DeactivateAndUnregisterAudioSource& r)
             -> YaAra::DeactivateAndUnregisterAudioSource::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto audio_source_ref = r.audio_source_ref;
             const auto deactivate = r.deactivate;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->deactivateAudioSourceForUndoHistory(
                     dcr,
                     reinterpret_cast<ARA::ARAAudioSourceRef>(audio_source_ref),
@@ -2396,11 +2397,11 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::RemoveAudioSource& r)
             -> YaAra::RemoveAudioSource::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto audio_source_ref = r.audio_source_ref;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->destroyAudioSource(
                     dcr,
                     reinterpret_cast<ARA::ARAAudioSourceRef>(audio_source_ref));
@@ -2410,7 +2411,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::AddAudioModification& r)
             -> YaAra::AddAudioModification::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
             const uint64_t audio_source_ref = r.audio_source_ref;
@@ -2418,7 +2419,7 @@ void Vst3Bridge::run() {
             const std::string name_s = r.properties.name.value_or(std::string{});
             const bool has_name = r.properties.name.has_value();
             const std::string pid = r.properties.persistent_id;
-            auto* ref = dc_call(dc, [&](auto* iface, auto dcr)
+            auto* ref = dc_call(dc.get(), [&](auto* iface, auto dcr)
                                     -> ARA::ARAAudioModificationRef {
                 ARA::ARAAudioModificationProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
@@ -2437,7 +2438,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::CloneAudioModification& r)
             -> YaAra::CloneAudioModification::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
             const uint64_t audio_modification_ref = r.audio_modification_ref;
@@ -2445,7 +2446,7 @@ void Vst3Bridge::run() {
             const std::string name_s = r.properties.name.value_or(std::string{});
             const bool has_name = r.properties.name.has_value();
             const std::string pid = r.properties.persistent_id;
-            auto* ref = dc_call(dc, [&](auto* iface, auto dcr)
+            auto* ref = dc_call(dc.get(), [&](auto* iface, auto dcr)
                                     -> ARA::ARAAudioModificationRef {
                 ARA::ARAAudioModificationProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
@@ -2465,14 +2466,14 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UpdateAudioModificationProperties& r)
             -> YaAra::UpdateAudioModificationProperties::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const uint64_t audio_modification_ref = r.audio_modification_ref;
             const std::string name_s = r.properties.name.value_or(std::string{});
             const bool has_name = r.properties.name.has_value();
             const std::string pid = r.properties.persistent_id;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 ARA::ARAAudioModificationProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
                     ARAAudioModificationProperties, persistentID);
@@ -2488,12 +2489,12 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::DeactivateAndUnregisterAudioModification& r)
             -> YaAra::DeactivateAndUnregisterAudioModification::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto audio_modification_ref = r.audio_modification_ref;
             const auto deactivate = r.deactivate;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->deactivateAudioModificationForUndoHistory(
                     dcr,
                     reinterpret_cast<ARA::ARAAudioModificationRef>(
@@ -2504,11 +2505,11 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::RemoveAudioModification& r)
             -> YaAra::RemoveAudioModification::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto audio_modification_ref = r.audio_modification_ref;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->destroyAudioModification(
                     dcr,
                     reinterpret_cast<ARA::ARAAudioModificationRef>(
@@ -2518,7 +2519,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::AddPlaybackRegion& r)
             -> YaAra::AddPlaybackRegion::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
             const uint64_t audio_modification_ref = r.audio_modification_ref;
@@ -2526,7 +2527,7 @@ void Vst3Bridge::run() {
             const std::string name_s = r.properties.name.value_or(std::string{});
             const bool has_name = r.properties.name.has_value();
             const auto props_copy = r.properties;
-            auto* ref = dc_call(dc, [&](auto* iface, auto dcr)
+            auto* ref = dc_call(dc.get(), [&](auto* iface, auto dcr)
                                     -> ARA::ARAPlaybackRegionRef {
                 ARA::ARAPlaybackRegionProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
@@ -2567,14 +2568,14 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UpdatePlaybackRegionProperties& r)
             -> YaAra::UpdatePlaybackRegionProperties::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const uint64_t playback_region_ref = r.playback_region_ref;
             const std::string name_s = r.properties.name.value_or(std::string{});
             const bool has_name = r.properties.name.has_value();
             const auto props_copy = r.properties;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 ARA::ARAPlaybackRegionProperties props{};
                 props.structSize = ARA_IMPLEMENTED_STRUCT_SIZE(
                     ARAPlaybackRegionProperties, color);
@@ -2611,11 +2612,11 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::RemovePlaybackRegion& r)
             -> YaAra::RemovePlaybackRegion::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto playback_region_ref = r.playback_region_ref;
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->destroyPlaybackRegion(
                     dcr,
                     reinterpret_cast<ARA::ARAPlaybackRegionRef>(
@@ -2625,7 +2626,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::RequestAudioSourceContentAnalysis& r)
             -> YaAra::RequestAudioSourceContentAnalysis::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
             const auto audio_source_ref = r.audio_source_ref;
@@ -2633,7 +2634,7 @@ void Vst3Bridge::run() {
             types.reserve(r.content_types.size());
             for (auto t : r.content_types)
                 types.push_back(static_cast<ARA::ARAContentType>(t));
-            dc_call(dc, [&](auto* iface, auto dcr) {
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
                 iface->requestAudioSourceContentAnalysis(
                     dcr,
                     reinterpret_cast<ARA::ARAAudioSourceRef>(audio_source_ref),
@@ -2642,173 +2643,279 @@ void Vst3Bridge::run() {
             });
             return Ack{};
         },
-        [&](const YaAra::IsAudioSourceContentAvailableDC& r)
-            -> YaAra::IsAudioSourceContentAvailableDC::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+        [&](const YaAra::IsContentAvailableDC& r)
+            -> YaAra::IsContentAvailableDC::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return {0};
-            return {static_cast<int32_t>(
-                dc->dc_instance->documentControllerInterface
-                    ->isAudioSourceContentAvailable(
-                        dc->dc_instance->documentControllerRef,
-                        reinterpret_cast<ARA::ARAAudioSourceRef>(
-                            r.audio_source_ref),
-                        static_cast<ARA::ARAContentType>(r.content_type)))};
+            const auto type = static_cast<ARA::ARAContentType>(r.content_type);
+            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> int32_t {
+                switch (r.object) {
+                    case YaAra::AraContentObject::audio_source:
+                        return iface->isAudioSourceContentAvailable(
+                            dcr,
+                            reinterpret_cast<ARA::ARAAudioSourceRef>(
+                                r.object_ref),
+                            type);
+                    case YaAra::AraContentObject::audio_modification:
+                        return iface->isAudioModificationContentAvailable(
+                            dcr,
+                            reinterpret_cast<ARA::ARAAudioModificationRef>(
+                                r.object_ref),
+                            type);
+                    case YaAra::AraContentObject::playback_region:
+                        return iface->isPlaybackRegionContentAvailable(
+                            dcr,
+                            reinterpret_cast<ARA::ARAPlaybackRegionRef>(
+                                r.object_ref),
+                            type);
+                }
+                return ARA::kARAFalse;
+            })};
         },
-        [&](const YaAra::GetAudioSourceContentGradeDC& r)
-            -> YaAra::GetAudioSourceContentGradeDC::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+        [&](const YaAra::GetContentGradeDC& r)
+            -> YaAra::GetContentGradeDC::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return {0};
-            return {static_cast<int32_t>(
-                dc->dc_instance->documentControllerInterface
-                    ->getAudioSourceContentGrade(
-                        dc->dc_instance->documentControllerRef,
-                        reinterpret_cast<ARA::ARAAudioSourceRef>(
-                            r.audio_source_ref),
-                        static_cast<ARA::ARAContentType>(r.content_type)))};
+            const auto type = static_cast<ARA::ARAContentType>(r.content_type);
+            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> int32_t {
+                switch (r.object) {
+                    case YaAra::AraContentObject::audio_source:
+                        return iface->getAudioSourceContentGrade(
+                            dcr,
+                            reinterpret_cast<ARA::ARAAudioSourceRef>(
+                                r.object_ref),
+                            type);
+                    case YaAra::AraContentObject::audio_modification:
+                        return iface->getAudioModificationContentGrade(
+                            dcr,
+                            reinterpret_cast<ARA::ARAAudioModificationRef>(
+                                r.object_ref),
+                            type);
+                    case YaAra::AraContentObject::playback_region:
+                        return iface->getPlaybackRegionContentGrade(
+                            dcr,
+                            reinterpret_cast<ARA::ARAPlaybackRegionRef>(
+                                r.object_ref),
+                            type);
+                }
+                return ARA::kARAContentGradeInitial;
+            })};
         },
-        [&](const YaAra::CreateAudioSourceContentReaderDC& r)
-            -> YaAra::CreateAudioSourceContentReaderDC::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+        [&](const YaAra::CreateContentReaderDC& r)
+            -> YaAra::CreateContentReaderDC::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return {0};
-            ARA::ARAContentTimeRange range_s{};
-            const ARA::ARAContentTimeRange* range_ptr = nullptr;
-            if (r.range) {
-                range_s = {r.range->start, r.range->duration};
-                range_ptr = &range_s;
-            }
-            auto* reader =
-                dc->dc_instance->documentControllerInterface
-                    ->createAudioSourceContentReader(
-                        dc->dc_instance->documentControllerRef,
-                        reinterpret_cast<ARA::ARAAudioSourceRef>(
-                            r.audio_source_ref),
-                        static_cast<ARA::ARAContentType>(r.content_type),
-                        range_ptr);
-            return {static_cast<int32_t>(reinterpret_cast<uint64_t>(reader))};
+            const auto type = static_cast<ARA::ARAContentType>(r.content_type);
+            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> uint64_t {
+                ARA::ARAContentTimeRange range{};
+                const ARA::ARAContentTimeRange* range_ptr = nullptr;
+                if (r.range) {
+                    range = {r.range->start, r.range->duration};
+                    range_ptr = &range;
+                }
+
+                ARA::ARAContentReaderRef reader = nullptr;
+                switch (r.object) {
+                    case YaAra::AraContentObject::audio_source:
+                        reader = iface->createAudioSourceContentReader(
+                            dcr,
+                            reinterpret_cast<ARA::ARAAudioSourceRef>(
+                                r.object_ref),
+                            type, range_ptr);
+                        break;
+                    case YaAra::AraContentObject::audio_modification:
+                        reader = iface->createAudioModificationContentReader(
+                            dcr,
+                            reinterpret_cast<ARA::ARAAudioModificationRef>(
+                                r.object_ref),
+                            type, range_ptr);
+                        break;
+                    case YaAra::AraContentObject::playback_region:
+                        reader = iface->createPlaybackRegionContentReader(
+                            dcr,
+                            reinterpret_cast<ARA::ARAPlaybackRegionRef>(
+                                r.object_ref),
+                            type, range_ptr);
+                        break;
+                }
+
+                // A pointer into the plugin's heap, which Wine puts above
+                // 4 GiB. All 64 bits go back to the host.
+                return reinterpret_cast<uint64_t>(reader);
+            })};
+        },
+        [&](const YaAra::IsAudioSourceContentAnalysisIncompleteDC& r)
+            -> YaAra::IsAudioSourceContentAnalysisIncompleteDC::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
+            if (!dc || !dc->dc_instance)
+                return {0};
+            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> int32_t {
+                return iface->isAudioSourceContentAnalysisIncomplete(
+                    dcr,
+                    reinterpret_cast<ARA::ARAAudioSourceRef>(
+                        r.audio_source_ref),
+                    static_cast<ARA::ARAContentType>(r.content_type));
+            })};
         },
         [&](const YaAra::GetContentReaderEventCountDC& r)
             -> YaAra::GetContentReaderEventCountDC::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return {0};
-            return {static_cast<int32_t>(
-                dc->dc_instance->documentControllerInterface
-                    ->getContentReaderEventCount(
-                        dc->dc_instance->documentControllerRef,
-                        reinterpret_cast<ARA::ARAContentReaderRef>(
-                            r.content_reader_ref)))};
+            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> int32_t {
+                return iface->getContentReaderEventCount(
+                    dcr, reinterpret_cast<ARA::ARAContentReaderRef>(
+                             r.content_reader_ref));
+            })};
         },
         [&](const YaAra::GetContentReaderDataForEventDC& r)
             -> YaAra::GetContentReaderDataForEventDC::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return {{}};
-            const auto ct = static_cast<ARA::ARAContentType>(r.content_type);
-            const void* data =
-                dc->dc_instance->documentControllerInterface
-                    ->getContentReaderDataForEvent(
-                        dc->dc_instance->documentControllerRef,
-                        reinterpret_cast<ARA::ARAContentReaderRef>(
-                            r.content_reader_ref),
-                        static_cast<ARA::ARAInt32>(r.event_index));
-            if (!data)
-                return {{}};
-            std::vector<uint8_t> bytes;
-            auto copy = [&](const void* src, size_t n) {
-                const auto* p = static_cast<const uint8_t*>(src);
-                bytes.assign(p, p + n);
-            };
-            switch (ct) {
-                case ARA::kARAContentTypeNotes:
-                    copy(data, sizeof(ARA::ARAContentNote));
-                    break;
-                case ARA::kARAContentTypeTempoEntries:
-                    copy(data, sizeof(ARA::ARAContentTempoEntry));
-                    break;
-                case ARA::kARAContentTypeBarSignatures:
-                    copy(data, sizeof(ARA::ARAContentBarSignature));
-                    break;
-                case ARA::kARAContentTypeStaticTuning: {
-                    const auto* e =
-                        static_cast<const ARA::ARAContentTuning*>(data);
-                    const std::string name = e->name ? std::string(e->name) : std::string{};
-                    const uint32_t name_len = static_cast<uint32_t>(name.size());
-                    auto push = [&](const void* src, size_t n) {
-                        const auto* b = static_cast<const uint8_t*>(src);
-                        bytes.insert(bytes.end(), b, b + n);
-                    };
-                    bytes.reserve(sizeof(e->concertPitchFrequency) +
-                                  sizeof(e->tunings) +
-                                  sizeof(name_len) + name_len);
-                    push(&e->concertPitchFrequency, sizeof(e->concertPitchFrequency));
-                    push(&e->tunings, sizeof(e->tunings));
-                    push(&name_len, sizeof(name_len));
-                    bytes.insert(bytes.end(), name.begin(), name.end());
-                    break;
-                }
-                case ARA::kARAContentTypeKeySignatures: {
-                    const auto* e =
-                        static_cast<const ARA::ARAContentKeySignature*>(data);
-                    const std::string name = e->name ? std::string(e->name) : std::string{};
-                    const uint32_t name_len = static_cast<uint32_t>(name.size());
-                    auto push = [&](const void* src, size_t n) {
-                        const auto* b = static_cast<const uint8_t*>(src);
-                        bytes.insert(bytes.end(), b, b + n);
-                    };
-                    bytes.reserve(sizeof(e->root) + sizeof(e->intervals) +
-                                  sizeof(name_len) + name_len +
-                                  sizeof(e->position));
-                    push(&e->root, sizeof(e->root));
-                    push(&e->intervals, sizeof(e->intervals));
-                    push(&name_len, sizeof(name_len));
-                    bytes.insert(bytes.end(), name.begin(), name.end());
-                    push(&e->position, sizeof(e->position));
-                    break;
-                }
-                case ARA::kARAContentTypeSheetChords: {
-                    const auto* chord =
-                        static_cast<const ARA::ARAContentChord*>(data);
-                    copy(chord, sizeof(ARA::ARAContentChord));
-                    if (chord->name) {
-                        const std::string name(chord->name);
-                        bytes.insert(bytes.end(), name.begin(), name.end());
-                        bytes.push_back(0);
-                    } else {
-                        bytes.push_back(0);
-                    }
-                    break;
-                }
-                default:
-                    logger_.log(
-                        "WARNING: GetContentReaderDataForEventDC: unhandled "
-                        "content type " +
-                        std::to_string(static_cast<int32_t>(ct)));
-                    break;
-            }
-            return {bytes};
+            // Encoded on the GUI thread too, since the event belongs to the
+            // plugin and may change with its next call
+            return {dc_call(
+                dc.get(), [&](auto* iface, auto dcr) -> std::vector<uint8_t> {
+                    return encode_ara_content_event(
+                        static_cast<ARA::ARAContentType>(r.content_type),
+                        iface->getContentReaderDataForEvent(
+                            dcr,
+                            reinterpret_cast<ARA::ARAContentReaderRef>(
+                                r.content_reader_ref),
+                            static_cast<ARA::ARAInt32>(r.event_index)));
+                })};
         },
         [&](const YaAra::DestroyContentReaderDC& r)
             -> YaAra::DestroyContentReaderDC::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return Ack{};
-            dc->dc_instance->documentControllerInterface->destroyContentReader(
-                dc->dc_instance->documentControllerRef,
-                reinterpret_cast<ARA::ARAContentReaderRef>(
-                    r.content_reader_ref));
+            dc_call(dc.get(), [&](auto* iface, auto dcr) {
+                iface->destroyContentReader(
+                    dcr, reinterpret_cast<ARA::ARAContentReaderRef>(
+                             r.content_reader_ref));
+            });
             return Ack{};
+        },
+        [&](const YaAra::GetProcessingAlgorithms& r)
+            -> YaAra::GetProcessingAlgorithms::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
+            if (!dc || !dc->dc_instance)
+                return {};
+            return dc_call(
+                dc.get(),
+                [&](auto* iface, auto dcr)
+                    -> YaAra::GetProcessingAlgorithms::Response {
+                    YaAra::GetProcessingAlgorithms::Response response{};
+                    const ARA::ARAInt32 count =
+                        iface->getProcessingAlgorithmsCount(dcr);
+                    for (ARA::ARAInt32 i = 0; i < count; ++i) {
+                        const ARA::ARAProcessingAlgorithmProperties*
+                            properties =
+                                iface->getProcessingAlgorithmProperties(dcr, i);
+                        YaAra::YaAraProcessingAlgorithm algorithm{};
+                        if (properties && properties->persistentID) {
+                            algorithm.persistent_id = properties->persistentID;
+                        }
+                        if (properties && properties->name) {
+                            algorithm.name = properties->name;
+                        }
+                        response.algorithms.push_back(std::move(algorithm));
+                    }
+                    return response;
+                });
+        },
+        [&](const YaAra::GetProcessingAlgorithmForAudioSource& r)
+            -> YaAra::GetProcessingAlgorithmForAudioSource::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
+            if (!dc || !dc->dc_instance)
+                return {0};
+            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> int32_t {
+                return iface->getProcessingAlgorithmForAudioSource(
+                    dcr, reinterpret_cast<ARA::ARAAudioSourceRef>(
+                             r.audio_source_ref));
+            })};
+        },
+        [&](const YaAra::RequestProcessingAlgorithmForAudioSource& r)
+            -> YaAra::RequestProcessingAlgorithmForAudioSource::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
+            if (dc && dc->dc_instance) {
+                dc_call(dc.get(), [&](auto* iface, auto dcr) {
+                    iface->requestProcessingAlgorithmForAudioSource(
+                        dcr,
+                        reinterpret_cast<ARA::ARAAudioSourceRef>(
+                            r.audio_source_ref),
+                        r.algorithm_index);
+                });
+            }
+            return Ack{};
+        },
+        [&](const YaAra::IsLicensedForCapabilities& r)
+            -> YaAra::IsLicensedForCapabilities::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
+            if (!dc || !dc->dc_instance)
+                return {0};
+            std::vector<ARA::ARAContentType> types(r.content_types.begin(),
+                                                   r.content_types.end());
+            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> int32_t {
+                return iface->isLicensedForCapabilities(
+                    dcr,
+                    static_cast<ARA::ARABool>(
+                        r.run_modal_activation_dialog_if_needed),
+                    static_cast<ARA::ARASize>(types.size()),
+                    types.empty() ? nullptr : types.data(),
+                    static_cast<ARA::ARAPlaybackTransformationFlags>(
+                        r.transformation_flags));
+            })};
+        },
+        [&](const YaAra::StoreAudioSourceToAudioFileChunk& r)
+            -> YaAra::StoreAudioSourceToAudioFileChunk::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
+            if (!dc || !dc->dc_instance)
+                return {};
+            return dc_call(
+                dc.get(),
+                [&](auto* iface, auto dcr)
+                    -> YaAra::StoreAudioSourceToAudioFileChunk::Response {
+                    ARA::ARAPersistentID document_archive_id = nullptr;
+                    ARA::ARABool open_automatically = ARA::kARAFalse;
+                    const ARA::ARABool result =
+                        iface->storeAudioSourceToAudioFileChunk(
+                            dcr,
+                            reinterpret_cast<ARA::ARAArchiveWriterHostRef>(
+                                r.archive_writer_host_ref),
+                            reinterpret_cast<ARA::ARAAudioSourceRef>(
+                                r.audio_source_ref),
+                            &document_archive_id, &open_automatically);
+                    return {.result = result,
+                            .document_archive_id =
+                                document_archive_id ? document_archive_id : "",
+                            .open_automatically = open_automatically};
+                });
+        },
+        [&](const YaAra::IsAudioModificationPreservingAudioSourceSignal& r)
+            -> YaAra::IsAudioModificationPreservingAudioSourceSignal::Response {
+            auto dc = resolve_dc(r.ara_dc_id);
+            if (!dc || !dc->dc_instance)
+                return {0};
+            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> int32_t {
+                return iface->isAudioModificationPreservingAudioSourceSignal(
+                    dcr, reinterpret_cast<ARA::ARAAudioModificationRef>(
+                             r.audio_modification_ref));
+            })};
         },
         [&](const YaAra::GetPlaybackRegionHeadAndTailTime& r)
             -> YaAra::GetPlaybackRegionHeadAndTailTime::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return YaAra::GetPlaybackRegionHeadAndTailTime::Response{};
             const auto playback_region_ref = r.playback_region_ref;
             return dc_call(
-                dc,
+                dc.get(),
                 [&](auto* iface, auto dcr)
                     -> YaAra::GetPlaybackRegionHeadAndTailTime::Response {
                     ARA::ARATimeDuration head = 0.0, tail = 0.0;
@@ -2822,13 +2929,13 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::StoreObjectsToArchive& r)
             -> YaAra::StoreObjectsToArchive::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
             const auto archive_writer_host_ref = r.archive_writer_host_ref;
             const auto filter_opt = r.filter;
             return dc_call(
-                dc,
+                dc.get(),
                 [&](auto* iface, auto dcr)
                     -> YaAra::StoreObjectsToArchive::Response {
                     auto writer_ref =
@@ -2870,13 +2977,13 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::RestoreObjectsFromArchive& r)
             -> YaAra::RestoreObjectsFromArchive::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
             const auto archive_reader_host_ref = r.archive_reader_host_ref;
             const auto filter_opt = r.filter;
             return dc_call(
-                dc,
+                dc.get(),
                 [&](auto* iface, auto dcr)
                     -> YaAra::RestoreObjectsFromArchive::Response {
                     auto reader_ref =
@@ -2926,12 +3033,12 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::StoreDocumentToArchive& r)
             -> YaAra::StoreDocumentToArchive::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
             const auto archive_writer_host_ref = r.archive_writer_host_ref;
             return dc_call(
-                dc,
+                dc.get(),
                 [&](auto* iface, auto dcr)
                     -> YaAra::StoreDocumentToArchive::Response {
                     return static_cast<int32_t>(
@@ -2943,42 +3050,57 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::BeginRestoringDocumentFromArchive& r)
             -> YaAra::BeginRestoringDocumentFromArchive::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
-            const auto archive_reader_host_ref = r.archive_reader_host_ref;
-            return dc_call(
-                dc,
-                [&](auto* iface, auto dcr)
-                    -> YaAra::BeginRestoringDocumentFromArchive::Response {
-                    return static_cast<int32_t>(
-                        iface->beginRestoringDocumentFromArchive(
-                            dcr,
-                            reinterpret_cast<ARA::ARAArchiveReaderHostRef>(
-                                archive_reader_host_ref)));
-                });
+
+            // An ARA 1 style restore usually starts on an empty graph, and the
+            // host adds the objects before it ends the restore. Melodyne
+            // crashes when a restore ends without any audio source in the
+            // graph, so the plugin only hears of the restore once the graph
+            // has an audio source (see `AddAudioSource`). If none ever comes,
+            // neither call reaches the plugin, and both calls still pair up.
+            if (dc->audio_source_count == 0) {
+                dc->pending_restore_reader = r.archive_reader_host_ref;
+                return static_cast<int32_t>(ARA::kARATrue);
+            }
+
+            return dc_call(dc.get(),
+                           [&](auto* iface, auto dcr)
+                               -> YaAra::BeginRestoringDocumentFromArchive::
+                                   Response {
+                                   return static_cast<int32_t>(
+                                       iface->beginRestoringDocumentFromArchive(
+                                           dcr,
+                                           reinterpret_cast<
+                                               ARA::ARAArchiveReaderHostRef>(
+                                               r.archive_reader_host_ref)));
+                               });
         },
         [&](const YaAra::EndRestoringDocumentFromArchive& r)
             -> YaAra::EndRestoringDocumentFromArchive::Response {
-            auto* dc = resolve_dc(r.ara_dc_id);
+            auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
                 return UniversalTResult(Steinberg::kResultFalse);
-            // Melodyne crashes when endRestoring is called with no audio
-            // sources in the graph. Archived states with no matching
-            // persistentID are a no-op per the ARA spec anyway.
-            if (dc->audio_source_count == 0)
+
+            if (dc->pending_restore_reader) {
+                // The graph never got an audio source, so the plugin never
+                // started restoring
+                dc->pending_restore_reader.reset();
                 return static_cast<int32_t>(ARA::kARATrue);
-            const auto archive_reader_host_ref = r.archive_reader_host_ref;
-            return dc_call(
-                dc,
-                [&](auto* iface, auto dcr)
-                    -> YaAra::EndRestoringDocumentFromArchive::Response {
-                    return static_cast<int32_t>(
-                        iface->endRestoringDocumentFromArchive(
-                            dcr,
-                            reinterpret_cast<ARA::ARAArchiveReaderHostRef>(
-                                archive_reader_host_ref)));
-                });
+            }
+
+            return dc_call(dc.get(),
+                           [&](auto* iface, auto dcr)
+                               -> YaAra::EndRestoringDocumentFromArchive::
+                                   Response {
+                                   return static_cast<int32_t>(
+                                       iface->endRestoringDocumentFromArchive(
+                                           dcr,
+                                           reinterpret_cast<
+                                               ARA::ARAArchiveReaderHostRef>(
+                                               r.archive_reader_host_ref)));
+                               });
         },
         [&](const YaAra::PluginExtension::PlaybackRendererAddRegion& r)
             -> YaAra::PluginExtension::PlaybackRendererAddRegion::Response {
@@ -2994,7 +3116,7 @@ void Vst3Bridge::run() {
                             ext->playbackRendererInterface->addPlaybackRegion(
                                 reinterpret_cast<ARA::ARAPlaybackRendererRef>(ref),
                                 reinterpret_cast<ARA::ARAPlaybackRegionRef>(region));
-                        })
+                        }, true)
                         .get();
                 }
             }
@@ -3014,7 +3136,7 @@ void Vst3Bridge::run() {
                             ext->playbackRendererInterface->removePlaybackRegion(
                                 reinterpret_cast<ARA::ARAPlaybackRendererRef>(ref),
                                 reinterpret_cast<ARA::ARAPlaybackRegionRef>(region));
-                        })
+                        }, true)
                         .get();
                 }
             }
@@ -3034,7 +3156,7 @@ void Vst3Bridge::run() {
                             ext->editorRendererInterface->addPlaybackRegion(
                                 reinterpret_cast<ARA::ARAEditorRendererRef>(ref),
                                 reinterpret_cast<ARA::ARAPlaybackRegionRef>(region));
-                        })
+                        }, true)
                         .get();
                 }
             }
@@ -3054,7 +3176,7 @@ void Vst3Bridge::run() {
                             ext->editorRendererInterface->removePlaybackRegion(
                                 reinterpret_cast<ARA::ARAEditorRendererRef>(ref),
                                 reinterpret_cast<ARA::ARAPlaybackRegionRef>(region));
-                        })
+                        }, true)
                         .get();
                 }
             }
@@ -3074,7 +3196,7 @@ void Vst3Bridge::run() {
                             ext->editorRendererInterface->addRegionSequence(
                                 reinterpret_cast<ARA::ARAEditorRendererRef>(ref),
                                 reinterpret_cast<ARA::ARARegionSequenceRef>(seq));
-                        })
+                        }, true)
                         .get();
                 }
             }
@@ -3094,7 +3216,7 @@ void Vst3Bridge::run() {
                             ext->editorRendererInterface->removeRegionSequence(
                                 reinterpret_cast<ARA::ARAEditorRendererRef>(ref),
                                 reinterpret_cast<ARA::ARARegionSequenceRef>(seq));
-                        })
+                        }, true)
                         .get();
                 }
             }
@@ -3141,10 +3263,17 @@ void Vst3Bridge::run() {
                     } else {
                         sel.timeRange = nullptr;
                     }
-                    ext->editorViewInterface->notifySelection(
-                        reinterpret_cast<ARA::ARAEditorViewRef>(
-                            r.editor_view_ref),
-                        &sel);
+                    // On the GUI thread, like the plugin's other ARA calls
+                    main_context_
+                        .run_in_context(
+                            [&]() {
+                                ext->editorViewInterface->notifySelection(
+                                    reinterpret_cast<ARA::ARAEditorViewRef>(
+                                        r.editor_view_ref),
+                                    &sel);
+                            },
+                            true)
+                        .get();
                 }
             }
             return Ack{};
@@ -3161,11 +3290,18 @@ void Vst3Bridge::run() {
                     for (auto h : r.region_sequence_refs)
                         seqs.push_back(
                             reinterpret_cast<ARA::ARARegionSequenceRef>(h));
-                    ext->editorViewInterface->notifyHideRegionSequences(
-                        reinterpret_cast<ARA::ARAEditorViewRef>(
-                            r.editor_view_ref),
-                        static_cast<ARA::ARASize>(seqs.size()),
-                        seqs.empty() ? nullptr : seqs.data());
+                    main_context_
+                        .run_in_context(
+                            [&]() {
+                                ext->editorViewInterface
+                                    ->notifyHideRegionSequences(
+                                        reinterpret_cast<ARA::ARAEditorViewRef>(
+                                            r.editor_view_ref),
+                                        static_cast<ARA::ARASize>(seqs.size()),
+                                        seqs.empty() ? nullptr : seqs.data());
+                            },
+                            true)
+                        .get();
                 }
             }
             return Ack{};
@@ -3816,3 +3952,57 @@ Steinberg::FUnknownPtr<Steinberg::IPluginBase> hack_init_plugin_base(
         return nullptr;
     }
 }
+
+#ifdef WITH_ARA
+const ARA::ARAFactory* Vst3Bridge::find_ara_factory(
+    const std::string& factory_id) {
+    if (const auto cached = ara_main_factories_.find(factory_id);
+        cached != ara_main_factories_.end()) {
+        return cached->second->getFactory();
+    }
+
+    Steinberg::IPtr<Steinberg::IPluginFactory> plugin_factory(
+        module_->getFactory().get());
+    const int32_t count = plugin_factory ? plugin_factory->countClasses() : 0;
+    for (int32_t i = 0; i < count; ++i) {
+        Steinberg::PClassInfo class_info{};
+        if (plugin_factory->getClassInfo(i, &class_info) !=
+                Steinberg::kResultOk ||
+            strcmp(class_info.category, kARAMainFactoryClass) != 0) {
+            continue;
+        }
+
+        ARA::IMainFactory* main_factory_ptr = nullptr;
+        plugin_factory->createInstance(
+            class_info.cid, ARA::IMainFactory::iid.toTUID(),
+            reinterpret_cast<void**>(&main_factory_ptr));
+        if (!main_factory_ptr) {
+            continue;
+        }
+
+        Steinberg::IPtr<ARA::IMainFactory> main_factory(main_factory_ptr,
+                                                        false);
+        const ARA::ARAFactory* factory = main_factory->getFactory();
+        if (factory && factory_id == factory->factoryID) {
+            ara_main_factories_.emplace(factory_id, main_factory);
+            return factory;
+        }
+    }
+
+    // ARA 1 plugins have no main factory class. Their factory comes from a
+    // plugin instance, and since a plugin has the same factory struct in every
+    // instance, any of them will do.
+    std::shared_lock lock(object_instances_mutex_);
+    for (const auto& [instance_id, instance] : object_instances_) {
+        if (instance.interfaces.plug_in_entry_point) {
+            const ARA::ARAFactory* factory =
+                instance.interfaces.plug_in_entry_point->getFactory();
+            if (factory && factory_id == factory->factoryID) {
+                return factory;
+            }
+        }
+    }
+
+    return nullptr;
+}
+#endif

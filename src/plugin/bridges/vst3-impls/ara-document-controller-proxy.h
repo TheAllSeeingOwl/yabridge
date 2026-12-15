@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,6 +29,7 @@
 #include <ARAInterface.h>
 
 #include "../../../common/audio-shm.h"
+#include "../../../common/serialization/vst3/ara-content-event.h"
 #include "../../../common/serialization/vst3/ara-document-controller.h"
 
 class Vst3PluginBridge;
@@ -77,22 +79,21 @@ class AraDocumentControllerProxy {
     std::unordered_map<uint64_t, ARA::ARAContentType>
         content_reader_type_map_;
 
-    // Per-reader event data cache, keyed by content reader handle.
-    // Protected by host_refs_mutex_.
-    struct ReaderEventCache {
-        std::vector<uint8_t> last_event_data;
-        union DecodedEvent {
-            ARA::ARAContentNote          note;
-            ARA::ARAContentTempoEntry    tempo;
-            ARA::ARAContentBarSignature  bar;
-            ARA::ARAContentTuning        tuning;
-            ARA::ARAContentKeySignature  key;
-            ARA::ARAContentChord         chord;
-            DecodedEvent() noexcept { std::memset(this, 0, sizeof(*this)); }
-        } decoded_event;
-        std::string decoded_chord_name;
-    };
-    std::unordered_map<uint64_t, ReaderEventCache> content_reader_caches_;
+    // The last event read from each of the plugin's content readers, keyed by
+    // reader. Protected by host_refs_mutex_.
+    std::unordered_map<uint64_t, AraDecodedContentEvent> content_reader_events_;
+
+    // The plugin's processing algorithms, fetched once. The host may keep the
+    // property structs for as long as the document controller exists, so they
+    // are never rebuilt. Protected by host_refs_mutex_.
+    std::optional<std::vector<YaAra::YaAraProcessingAlgorithm>>
+        processing_algorithms_;
+    std::vector<ARA::ARAProcessingAlgorithmProperties>
+        processing_algorithm_properties_;
+
+    // The archive ID from the last storeAudioSourceToAudioFileChunk() call.
+    // The host gets a pointer to it.
+    std::string audio_file_chunk_archive_id_;
 
     // Audio reader host refs created by the host.
     std::unordered_map<uint64_t, ARA::ARAAudioReaderHostRef>
@@ -120,6 +121,24 @@ class AraDocumentControllerProxy {
         ARA::ARADocumentControllerRef ref) noexcept {
         return reinterpret_cast<AraDocumentControllerProxy*>(ref);
     }
+
+    // The content queries for audio sources, audio modifications and playback
+    // regions only differ in the kind of object
+    static ARA::ARABool content_available(ARA::ARADocumentControllerRef r,
+                                          YaAra::AraContentObject object,
+                                          uint64_t object_ref,
+                                          ARA::ARAContentType content_type);
+    static ARA::ARAContentGrade content_grade(
+        ARA::ARADocumentControllerRef r,
+        YaAra::AraContentObject object,
+        uint64_t object_ref,
+        ARA::ARAContentType content_type);
+    static ARA::ARAContentReaderRef create_content_reader(
+        ARA::ARADocumentControllerRef r,
+        YaAra::AraContentObject object,
+        uint64_t object_ref,
+        ARA::ARAContentType content_type,
+        const ARA::ARAContentTimeRange* range);
 
     // Trampoline implementations
     static void ARA_CALL destroy(ARA::ARADocumentControllerRef r);

@@ -25,6 +25,10 @@
 #include "common.h"
 #include "vst3-impls/plugin-factory-proxy.h"
 
+#ifdef WITH_ARA
+#include "../../common/serialization/vst3/plugin/ara-factory.h"
+#endif
+
 // Forward declarations
 class Vst3PluginProxyImpl;
 #ifdef WITH_ARA
@@ -315,9 +319,41 @@ class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
      */
     std::shared_ptr<AraDocumentControllerProxy>
     find_ara_document_controller(ARA::ARADocumentControllerRef ref) noexcept;
+
+    /**
+     * The native `ARAFactory` for the plugin's ARA factory with this
+     * description's ID. Every main factory object and every plugin instance
+     * of this plugin hands out the same struct, as the ARA spec asks for, and
+     * it stays valid until this bridge is destroyed. Its document controllers
+     * are created through the plugin's main factory on the Wine side.
+     */
+    const ARA::ARAFactory* ara_factory(YaAraFactory&& factory);
 #endif
 
    private:
+#ifdef WITH_ARA
+    struct AraFactoryState {
+        YaAraFactory description;
+        ARA::ARAFactory factory{};
+        /**
+         * The trampoline slot behind the factory's function pointers, or -1
+         * if none was free.
+         */
+        int slot = -1;
+        /**
+         * The API generation from the host's last
+         * `initializeARAWithConfiguration()`, or 0 if it has not called that
+         * or has uninitialized again since.
+         */
+        std::atomic<int32_t> api_generation{0};
+    };
+
+    const ARA::ARADocumentControllerInstance* create_ara_document_controller(
+        AraFactoryState& factory,
+        const ARA::ARADocumentControllerHostInstance* host_instance,
+        const ARA::ARADocumentProperties* properties);
+#endif
+
     /**
      * Handles callbacks from the plugin to the host over the
      * `plugin_host_callback_` sockets.
@@ -352,6 +388,15 @@ class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
                        std::shared_ptr<AraDocumentControllerProxy>>
         ara_document_controllers_;
     std::mutex ara_document_controllers_mutex_;
+
+    /**
+     * The shared factories from `ara_factory()`, by factory ID. Entries are
+     * only removed when the bridge is destroyed.
+     */
+    std::unordered_map<std::string, std::unique_ptr<AraFactoryState>>
+        ara_factories_;
+    std::mutex ara_factories_mutex_;
+    std::atomic<native_size_t> next_ara_dc_id_{1};
 #endif
 
     /**

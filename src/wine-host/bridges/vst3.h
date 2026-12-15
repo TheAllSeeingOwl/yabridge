@@ -630,14 +630,30 @@ class Vst3Bridge : public HostBridge {
     MutualRecursionHelper<Win32Thread> audio_thread_mutual_recursion_;
 
 #ifdef WITH_ARA
-    std::unordered_map<native_size_t, std::unique_ptr<AraDocumentControllerInstance>>
+    // Shared so a call that looked up a document controller keeps it alive
+    // when another thread destroys it at the same time
+    std::unordered_map<native_size_t,
+                       std::shared_ptr<AraDocumentControllerInstance>>
         ara_document_controllers_;
     std::mutex ara_document_controllers_mutex_;
-    // Tracks which ARAFactory pointers have already had initializeARAWithConfiguration called.
-    std::unordered_set<std::string> ara_initialized_factories_;
+
+    /**
+     * Look up the plugin's ARA factory with this ID: through its main factory
+     * class, or for a plugin without one through a plugin instance's
+     * `IPlugInEntryPoint`. Returns a null pointer if there is none. Must be
+     * called with `ara_factories_mutex_` held.
+     */
+    const ARA::ARAFactory* find_ara_factory(const std::string& factory_id);
+
+    // The factories that got `initializeARAWithConfiguration()`, with the API
+    // generation they were initialized with
+    std::unordered_map<std::string, ARA::ARAAPIGeneration>
+        ara_initialized_factories_;
     // Keeps IMainFactory instances alive so their ARAFactory* pointers remain
     // valid. Keyed by factory_id string.
     std::unordered_map<std::string, Steinberg::IPtr<ARA::IMainFactory>>
         ara_main_factories_;
+    // Protects the two maps above
+    std::mutex ara_factories_mutex_;
 #endif
 };

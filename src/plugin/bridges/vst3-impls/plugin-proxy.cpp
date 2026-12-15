@@ -110,10 +110,6 @@ Vst3PluginProxyImpl::~Vst3PluginProxyImpl() noexcept {
     // Always, including after the send failed: this is the plugin side's own
     // bookkeeping, and the throw above used to skip it.
     bridge_.unregister_plugin_proxy(*this);
-#ifdef WITH_ARA
-    if (ara_factory_cache_)
-        ara_factory_cache_->unregister_factory();
-#endif
 }
 
 tresult PLUGIN_API
@@ -1557,18 +1553,16 @@ void Vst3PluginProxyImpl::clear_bus_cache() noexcept {
 #ifdef WITH_ARA
 
 const ARA::ARAFactory* PLUGIN_API Vst3PluginProxyImpl::getFactory() {
-    {
-        std::lock_guard lock(ara_factory_cache_mutex_);
-        if (ara_factory_cache_) {
-            return &ara_factory_c_struct_;
-        }
+    std::lock_guard lock(ara_factory_mutex_);
+    if (ara_factory_) {
+        return ara_factory_;
     }
 
     YaPlugInEntryPoint::GetFactory::Response response;
     try {
         response = bridge_.send_message(YaPlugInEntryPoint::GetFactory{
             .instance_id = instance_id()});
-    } catch (...) {
+    } catch (const std::exception&) {
         bridge_.logger_.log(
             "WARNING: IPC failure in IPlugInEntryPoint::getFactory(), "
             "returning null");
@@ -1578,20 +1572,10 @@ const ARA::ARAFactory* PLUGIN_API Vst3PluginProxyImpl::getFactory() {
     return std::visit(
         overload{
             [&](YaAraFactory&& factory) -> const ARA::ARAFactory* {
-                std::lock_guard lock(ara_factory_cache_mutex_);
-                ara_factory_cache_ = std::move(factory);
-                ara_factory_c_struct_ = ara_factory_cache_->to_ara_factory(
-                    [this](
-                        const ARA::ARADocumentControllerHostInstance*
-                            hostInstance,
-                        const ARA::ARADocumentProperties* properties,
-                        native_size_t ara_dc_id)
-                        -> const ARA::ARADocumentControllerInstance* {
-                        return create_ara_document_controller(hostInstance,
-                                                              properties,
-                                                              ara_dc_id);
-                    });
-                return &ara_factory_c_struct_;
+                // The same struct the main factory hands out, so the host
+                // sees one factory per plugin
+                ara_factory_ = bridge_.ara_factory(std::move(factory));
+                return ara_factory_;
             },
             [&](const UniversalTResult&) -> const ARA::ARAFactory* {
                 bridge_.logger_.log(
@@ -1599,62 +1583,6 @@ const ARA::ARAFactory* PLUGIN_API Vst3PluginProxyImpl::getFactory() {
                 return nullptr;
             }},
         std::move(response));
-}
-
-const ARA::ARADocumentControllerInstance*
-Vst3PluginProxyImpl::create_ara_document_controller(
-    const ARA::ARADocumentControllerHostInstance* hostInstance,
-    const ARA::ARADocumentProperties* properties,
-    native_size_t ara_dc_id) {
-    try {
-        const std::string doc_name =
-            (properties && properties->name) ? properties->name : "";
-        const std::string factory_id =
-            ara_factory_cache_ ? ara_factory_cache_->factoryID : "";
-
-        {
-            std::ostringstream msg;
-            msg << "[ARA] instance " << instance_id()
-                << ": createDocumentControllerWithDocument(name=\"" << doc_name
-                << "\", factoryID=\"" << factory_id << "\")";
-            bridge_.logger_.log(msg.str());
-        }
-
-        // Pre-register so host callbacks fired during
-        // createDocumentControllerWithDocument can resolve ara_dc_id.
-        const ARA::ARADocumentControllerInstance* dc_instance =
-            bridge_.register_ara_document_controller(
-                ara_dc_id, hostInstance,
-                ara_factory_cache_ ? &ara_factory_c_struct_ : nullptr);
-
-        auto response = bridge_.send_message(YaAra::CreateDocumentController{
-            .instance_id = instance_id(),
-            .ara_dc_id = ara_dc_id,
-            .factory_id = factory_id,
-            .document_properties = YaAraDocumentProperties{.name = doc_name}});
-
-        return std::visit(
-            overload{
-                [&](uint64_t /*wine_dc_ref*/)
-                    -> const ARA::ARADocumentControllerInstance* {
-                    return dc_instance;
-                },
-                [&](const UniversalTResult&)
-                    -> const ARA::ARADocumentControllerInstance* {
-                    bridge_.logger_.log(
-                        "WARNING: createDocumentControllerWithDocument() "
-                        "returned null from Wine side");
-                    bridge_.unregister_ara_document_controller(ara_dc_id);
-                    return nullptr;
-                }},
-            std::move(response));
-    } catch (...) {
-        bridge_.logger_.log(
-            "WARNING: exception in "
-            "createDocumentControllerWithDocument(), returning null");
-        bridge_.unregister_ara_document_controller(ara_dc_id);
-        return nullptr;
-    }
 }
 
 const ARA::ARAPlugInExtensionInstance* PLUGIN_API

@@ -44,9 +44,12 @@ class YaMainFactoryImpl : public ARA::IMainFactory {
     const ARA::ARAFactory* PLUGIN_API getFactory() override;
 
    private:
-    Vst3PluginBridge& bridge_;
-    YaAraFactory factory_;
-    ARA::ARAFactory ara_factory_;
+    /**
+     * The bridge's shared factory for this plugin. Every main factory object and
+     * every plugin instance of the same plugin hands out this same struct, and
+     * it lives as long as the bridge.
+     */
+    const ARA::ARAFactory* ara_factory_;
 };
 
 #pragma GCC diagnostic pop

@@ -19,6 +19,7 @@
 #ifdef WITH_ARA
 
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +28,7 @@
 #include <ARAInterface.h>
 
 #include "../../../common/audio-shm.h"
+#include "../../../common/serialization/vst3/ara-content-event.h"
 #include "../../../common/serialization/vst3/ara-document-controller.h"
 
 class Vst3Bridge;
@@ -43,7 +45,13 @@ struct AraHostInstanceProxy {
     AraHostInstanceProxy(AraHostInstanceProxy&&) = delete;
     AraHostInstanceProxy& operator=(AraHostInstanceProxy&&) = delete;
 
-    ARA::ARADocumentControllerHostInstance build_host_instance() const noexcept;
+    /**
+     * The host instance to give the plugin. The optional interfaces are only
+     * included when the host provides them as well, see
+     * `YaAra::CreateDocumentController`.
+     */
+    ARA::ARADocumentControllerHostInstance build_host_instance(
+        const YaAra::CreateDocumentController& request) noexcept;
 
     // Five host interface tables
     ARA::ARAAudioAccessControllerInterface   audio_access_iface{};
@@ -196,14 +204,10 @@ private:
     mutable std::mutex last_event_mutex_;
     mutable std::string last_archive_id_;
 
-    // Cached content event data returned by get_content_reader_data_for_event()
-    mutable std::vector<uint8_t> last_event_data_;
-
-    // Storage for deserialized ARAContentChord (name pointer lifetime).
-    mutable ARA::ARAContentChord last_chord_{};
-    mutable ARA::ARAContentTuning last_tuning_{};
-    mutable ARA::ARAContentKeySignature last_key_sig_{};
-    mutable std::string last_chord_name_;
+    // The last event read from each of the host's content readers, keyed by
+    // reader. The plugin gets a pointer into this that has to stay valid until
+    // its next read from the same reader. Protected by last_event_mutex_.
+    std::unordered_map<uint64_t, AraDecodedContentEvent> content_reader_events_;
 
     // Maps content reader handle -> ARAContentType, populated by
     // create_{musical_context,audio_source}_content_reader and erased by
@@ -244,9 +248,13 @@ struct AraDocumentControllerInstance {
     // Stored here so the pointer remains valid for the lifetime of the DC.
     ARA::ARADocumentControllerHostInstance host_instance{};
 
-    // Tracks the number of audio sources currently in the document graph.
-    // Needed to skip endRestoringDocumentFromArchive when none exist.
+    // The number of audio sources currently in the document graph.
     int32_t audio_source_count = 0;
+
+    // An ARA 1 style restore is passed on to the plugin once the graph has an
+    // audio source, see the `BeginRestoringDocumentFromArchive` handler. Until
+    // then this holds the host's archive reader.
+    std::optional<uint64_t> pending_restore_reader;
 };
 
 #endif  // WITH_ARA

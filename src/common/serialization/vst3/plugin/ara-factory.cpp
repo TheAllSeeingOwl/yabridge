@@ -17,99 +17,148 @@
 #ifdef WITH_ARA
 
 #include <algorithm>
-#include <cassert>
+#include <array>
+#include <memory>
+#include <mutex>
 
 #include "ara-factory.h"
 
 // ---------------------------------------------------------------------------
-// Static registry
+// Trampoline slots
 // ---------------------------------------------------------------------------
 
-std::unordered_map<std::string, YaAraFactory::RegistryEntry>&
-YaAraFactory::registry() {
-    static std::unordered_map<std::string, RegistryEntry> r;
-    return r;
-}
+namespace {
 
-std::mutex& YaAraFactory::registry_mutex() {
+constexpr int ara_factory_slot_count = 32;
+
+struct Slot {
+    bool used = false;
+    std::shared_ptr<const AraFactorySlotCallbacks> callbacks;
+};
+
+std::mutex& slots_mutex() {
     static std::mutex m;
     return m;
 }
-
-// ---------------------------------------------------------------------------
-// Process-wide DC ID counter and per-factory trampoline pool
-// ---------------------------------------------------------------------------
-
-static std::atomic<native_size_t> g_next_dc_id{1};
-
-static bool g_slot_used[8] = {};
-
-// Each trampoline looks up registry entry by slot index.
-// Defined as a template to generate 8 distinct function addresses.
-template <int N>
-static const ARA::ARADocumentControllerInstance* ARA_CALL
-slot_trampoline(const ARA::ARADocumentControllerHostInstance* hostInstance,
-                const ARA::ARADocumentProperties* properties) {
-    AraCreateDcFn callback;
-    const native_size_t dc_id =
-        g_next_dc_id.fetch_add(1, std::memory_order_relaxed);
-    {
-        std::lock_guard lock(YaAraFactory::registry_mutex());
-        auto& reg = YaAraFactory::registry();
-        for (auto& [key, entry] : reg) {
-            if (entry.slot == N) {
-                callback = entry.create_dc;
-                break;
-            }
-        }
-    }
-    if (!callback)
-        return nullptr;
-    return callback(hostInstance, properties, dc_id);
+std::array<Slot, ara_factory_slot_count>& slots() {
+    static std::array<Slot, ara_factory_slot_count> s;
+    return s;
 }
 
-using TrampFn = const ARA::ARADocumentControllerInstance* (ARA_CALL*)(
-    const ARA::ARADocumentControllerHostInstance*,
-    const ARA::ARADocumentProperties*);
-static const TrampFn g_trampolines[8] = {
-    slot_trampoline<0>,
-    slot_trampoline<1>,
-    slot_trampoline<2>,
-    slot_trampoline<3>,
-    slot_trampoline<4>,
-    slot_trampoline<5>,
-    slot_trampoline<6>,
-    slot_trampoline<7>,
+/**
+ * The callbacks of a slot, copied under the lock so they stay alive during the
+ * call even if the slot is released at the same time.
+ */
+std::shared_ptr<const AraFactorySlotCallbacks> slot_callbacks(int slot) {
+    std::lock_guard lock(slots_mutex());
+    return slots()[slot].callbacks;
+}
+
+template <int N>
+const ARA::ARADocumentControllerInstance* ARA_CALL
+create_trampoline(const ARA::ARADocumentControllerHostInstance* host_instance,
+                  const ARA::ARADocumentProperties* properties) {
+    const auto callbacks = slot_callbacks(N);
+    if (!callbacks || !callbacks->create_document_controller) {
+        return nullptr;
+    }
+    return callbacks->create_document_controller(host_instance, properties);
+}
+
+template <int N>
+void ARA_CALL
+initialize_trampoline(const ARA::ARAInterfaceConfiguration* configuration) {
+    const auto callbacks = slot_callbacks(N);
+    if (callbacks && callbacks->initialize) {
+        callbacks->initialize(configuration);
+    }
+}
+
+template <int N>
+void ARA_CALL uninitialize_trampoline() {
+    const auto callbacks = slot_callbacks(N);
+    if (callbacks && callbacks->uninitialize) {
+        callbacks->uninitialize();
+    }
+}
+
+struct Trampolines {
+    decltype(&create_trampoline<0>) create;
+    decltype(&initialize_trampoline<0>) initialize;
+    decltype(&uninitialize_trampoline<0>) uninitialize;
 };
 
+template <int... Ns>
+constexpr std::array<Trampolines, sizeof...(Ns)> make_trampolines(
+    std::integer_sequence<int, Ns...>) {
+    return {Trampolines{create_trampoline<Ns>, initialize_trampoline<Ns>,
+                        uninitialize_trampoline<Ns>}...};
+}
+
+constexpr auto trampolines =
+    make_trampolines(std::make_integer_sequence<int, ara_factory_slot_count>{});
+
+void ARA_CALL stub_initialize(const ARA::ARAInterfaceConfiguration*) {}
+void ARA_CALL stub_uninitialize() {}
+const ARA::ARADocumentControllerInstance* ARA_CALL
+stub_create_document_controller(const ARA::ARADocumentControllerHostInstance*,
+                                const ARA::ARADocumentProperties*) {
+    return nullptr;
+}
+
+}  // namespace
+
+int acquire_ara_factory_slot(AraFactorySlotCallbacks callbacks) {
+    std::lock_guard lock(slots_mutex());
+    for (int i = 0; i < ara_factory_slot_count; ++i) {
+        if (!slots()[i].used) {
+            slots()[i].used = true;
+            slots()[i].callbacks =
+                std::make_shared<const AraFactorySlotCallbacks>(
+                    std::move(callbacks));
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+void release_ara_factory_slot(int slot) noexcept {
+    if (slot < 0 || slot >= ara_factory_slot_count) {
+        return;
+    }
+
+    std::lock_guard lock(slots_mutex());
+    slots()[slot].used = false;
+    slots()[slot].callbacks.reset();
+}
+
 // ---------------------------------------------------------------------------
-// fill_factory_fields
+// YaAraFactory
 // ---------------------------------------------------------------------------
 
 void YaAraFactory::fill_factory_fields(ARA::ARAFactory& factory) const {
-    if (!fill_called_) {
-        fill_called_ = true;
-
-        compatible_archive_id_ptrs_.clear();
-        compatible_archive_id_ptrs_.reserve(compatibleDocumentArchiveIDs.size());
-        for (const auto& id : compatibleDocumentArchiveIDs)
-            compatible_archive_id_ptrs_.push_back(id.c_str());
-
-        content_type_ptrs_.resize(analyzeableContentTypes.size());
-        for (size_t i = 0; i < analyzeableContentTypes.size(); ++i)
-            content_type_ptrs_[i] =
-                static_cast<ARA::ARAContentType>(analyzeableContentTypes[i]);
+    compatible_archive_id_ptrs_.clear();
+    compatible_archive_id_ptrs_.reserve(compatibleDocumentArchiveIDs.size());
+    for (const auto& id : compatibleDocumentArchiveIDs) {
+        compatible_archive_id_ptrs_.push_back(id.c_str());
+    }
+    content_type_ptrs_.resize(analyzeableContentTypes.size());
+    for (size_t i = 0; i < analyzeableContentTypes.size(); ++i) {
+        content_type_ptrs_[i] =
+            static_cast<ARA::ARAContentType>(analyzeableContentTypes[i]);
     }
 
     factory.structSize = std::min(static_cast<ARA::ARASize>(structSize),
                                   sizeof(ARA::ARAFactory));
     factory.lowestSupportedApiGeneration =
         static_cast<ARA::ARAAPIGeneration>(lowestSupportedApiGeneration);
-    factory.highestSupportedApiGeneration =
-        static_cast<ARA::ARAAPIGeneration>(highestSupportedApiGeneration);
+    // The bridge has to understand every call of the generation the host
+    // picks, so it does not offer anything newer than it implements
+    factory.highestSupportedApiGeneration = std::min(
+        static_cast<ARA::ARAAPIGeneration>(highestSupportedApiGeneration),
+        yabridge_ara_api_generation);
     factory.factoryID = factoryID.c_str();
-    factory.initializeARAWithConfiguration = stub_initialize;
-    factory.uninitializeARA = stub_uninitialize;
     factory.plugInName = plugInName.c_str();
     factory.manufacturerName = manufacturerName.c_str();
     factory.informationURL = informationURL.c_str();
@@ -131,62 +180,22 @@ void YaAraFactory::fill_factory_fields(ARA::ARAFactory& factory) const {
         static_cast<ARA::ARABool>(supportsStoringAudioFileChunks);
 }
 
-// ---------------------------------------------------------------------------
-// to_ara_factory
-// ---------------------------------------------------------------------------
-
-ARA::ARAFactory YaAraFactory::to_ara_factory(
-    AraCreateDcFn create_dc) const {
+ARA::ARAFactory YaAraFactory::to_ara_factory(int slot) const {
     ARA::ARAFactory factory{};
     fill_factory_fields(factory);
-
-    if (create_dc) {
-        std::lock_guard lock(registry_mutex());
-        int slot = -1;
-        for (int i = 0; i < 8; ++i) {
-            if (!g_slot_used[i]) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot < 0) {
-            fprintf(stderr,
-                    "yabridge: ARA factory trampoline pool exhausted "
-                    "(all 8 slots in use)\n");
-            factory.createDocumentControllerWithDocument =
-                stub_create_document_controller;
-            return factory;
-        }
-        g_slot_used[slot] = true;
-        factory.createDocumentControllerWithDocument = g_trampolines[slot];
-
-        auto& entry = registry()[factoryID];
-        entry.create_dc = std::move(create_dc);
-        entry.slot = slot;
-        registered_ = true;
+    if (slot >= 0 && slot < ara_factory_slot_count) {
+        factory.initializeARAWithConfiguration = trampolines[slot].initialize;
+        factory.uninitializeARA = trampolines[slot].uninitialize;
+        factory.createDocumentControllerWithDocument =
+            trampolines[slot].create;
     } else {
+        factory.initializeARAWithConfiguration = stub_initialize;
+        factory.uninitializeARA = stub_uninitialize;
         factory.createDocumentControllerWithDocument =
             stub_create_document_controller;
     }
 
     return factory;
-}
-
-// ---------------------------------------------------------------------------
-// unregister_factory
-// ---------------------------------------------------------------------------
-
-void YaAraFactory::unregister_factory() const noexcept {
-    if (!registered_)
-        return;
-    std::lock_guard lock(registry_mutex());
-    auto it = registry().find(factoryID);
-    if (it != registry().end()) {
-        if (it->second.slot >= 0 && it->second.slot < 8)
-            g_slot_used[it->second.slot] = false;
-        registry().erase(it);
-    }
-    registered_ = false;
 }
 
 // ---------------------------------------------------------------------------

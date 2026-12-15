@@ -450,13 +450,6 @@ class Vst3PluginProxyImpl : public Vst3PluginProxy {
 
     void clear_bus_cache() noexcept;
 
-#ifdef WITH_ARA
-    const ARA::ARADocumentControllerInstance* create_ara_document_controller(
-        const ARA::ARADocumentControllerHostInstance* hostInstance,
-        const ARA::ARADocumentProperties* properties,
-        native_size_t ara_dc_id);
-#endif
-
     Vst3PluginBridge& bridge_;
 
     /**
@@ -641,12 +634,12 @@ class Vst3PluginProxyImpl : public Vst3PluginProxy {
     size_t function_result_cache_generation_ = 0;
 
 #ifdef WITH_ARA
-    // ara_factory_c_struct_ contains const char* pointers into ara_factory_cache_
-    // string fields. ara_factory_cache_ must not be destroyed, moved, or
-    // reassigned while ara_factory_c_struct_ is in use.
-    std::optional<YaAraFactory> ara_factory_cache_;
-    ARA::ARAFactory ara_factory_c_struct_{};
-    std::mutex ara_factory_cache_mutex_;
+    /**
+     * The bridge's shared factory for this plugin, fetched on the first
+     * `getFactory()` call.
+     */
+    const ARA::ARAFactory* ara_factory_ = nullptr;
+    std::mutex ara_factory_mutex_;
     std::optional<YaAraPlugInExtensionInstance> ara_extension_cache_;
     ARA::ARAPlugInExtensionInstance ara_extension_c_struct_{};
     // Key fields for the cached binding — used to detect re-bind with different args.

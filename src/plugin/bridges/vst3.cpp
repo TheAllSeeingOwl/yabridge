@@ -48,6 +48,36 @@ auto& required_host_object(const Ptr& ptr) {
     return *ptr.get();
 }
 
+#ifdef WITH_ARA
+/**
+ * The ARA host callbacks the spec only allows during particular document
+ * controller calls: audio readers and content readers during the calls that
+ * create or update the object or `endEditing()`, and the archive functions
+ * during the store and restore calls. They run on the host thread that waits
+ * in that call when there is one. Reading audio samples is allowed from any
+ * thread and is not in this list, and neither are the playback requests.
+ */
+template <typename T>
+constexpr bool ara_callback_runs_on_calling_thread =
+    std::is_same_v<T, YaAra::HostCallback::GetArchiveSize> ||
+    std::is_same_v<T, YaAra::HostCallback::ReadBytesFromArchive> ||
+    std::is_same_v<T, YaAra::HostCallback::WriteBytesToArchive> ||
+    std::is_same_v<T, YaAra::HostCallback::NotifyDocumentArchivingProgress> ||
+    std::is_same_v<T, YaAra::HostCallback::NotifyDocumentUnarchivingProgress> ||
+    std::is_same_v<T, YaAra::HostCallback::GetDocumentArchiveID> ||
+    std::is_same_v<T, YaAra::HostCallback::IsMusicalContextContentAvailable> ||
+    std::is_same_v<T, YaAra::HostCallback::GetMusicalContextContentGrade> ||
+    std::is_same_v<T, YaAra::HostCallback::CreateMusicalContextContentReader> ||
+    std::is_same_v<T, YaAra::HostCallback::IsAudioSourceContentAvailable> ||
+    std::is_same_v<T, YaAra::HostCallback::GetAudioSourceContentGrade> ||
+    std::is_same_v<T, YaAra::HostCallback::CreateAudioSourceContentReader> ||
+    std::is_same_v<T, YaAra::HostCallback::GetContentReaderEventCount> ||
+    std::is_same_v<T, YaAra::HostCallback::GetContentReaderDataForEvent> ||
+    std::is_same_v<T, YaAra::HostCallback::DestroyContentReader> ||
+    std::is_same_v<T, YaAra::CreateAudioReader> ||
+    std::is_same_v<T, YaAra::DestroyAudioReader>;
+#endif
+
 Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
     : PluginBridge(
           PluginType::vst3,
@@ -91,8 +121,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
             return callback();
         };
 #endif
-        sockets_.plugin_host_callback_.receive_messages(
-            std::pair<Vst3Logger&, bool>(logger_, false),
+        const auto handlers =
             overload{
                 [&](const Vst3ContextMenuProxy::Destruct& request)
                     -> Vst3ContextMenuProxy::Destruct::Response {
@@ -675,8 +704,12 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                                 static_cast<ARA::ARAContentType>(
                                     request.content_type),
                                 range_ptr);
+                    if (!reader) {
+                        return {0};
+                    }
                     const uint64_t handle =
                         proxy->next_content_reader_handle_.fetch_add(1);
+                    std::lock_guard ref_lock(proxy->host_refs_mutex_);
                     proxy->content_reader_host_refs_.emplace(handle, reader);
                     return {handle};
                 },
@@ -771,8 +804,12 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                                 static_cast<ARA::ARAContentType>(
                                     request.content_type),
                                 range_ptr);
+                    if (!reader) {
+                        return {0};
+                    }
                     const uint64_t handle =
                         proxy->next_content_reader_handle_.fetch_add(1);
+                    std::lock_guard ref_lock(proxy->host_refs_mutex_);
                     proxy->content_reader_host_refs_.emplace(handle, reader);
                     return {handle};
                 },
@@ -781,165 +818,74 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     -> YaAra::HostCallback::GetContentReaderEventCount::
                         Response {
                     auto proxy = resolve_proxy(request.ara_dc_id);
-                    if (!proxy)
-                        return {0};
-                    if (!proxy->host_instance_ ||
+                    if (!proxy || !proxy->host_instance_ ||
                         !proxy->host_instance_->contentAccessControllerInterface)
                         return {0};
-                    auto r_it = proxy->content_reader_host_refs_.find(
-                        request.content_reader_host_ref);
-                    if (r_it == proxy->content_reader_host_refs_.end())
-                        return {0};
+                    ARA::ARAContentReaderHostRef reader = nullptr;
+                    {
+                        std::lock_guard ref_lock(proxy->host_refs_mutex_);
+                        auto r_it = proxy->content_reader_host_refs_.find(
+                            request.content_reader_host_ref);
+                        if (r_it == proxy->content_reader_host_refs_.end())
+                            return {0};
+                        reader = r_it->second;
+                    }
                     return {proxy->host_instance_
                                 ->contentAccessControllerInterface
                                 ->getContentReaderEventCount(
                                     proxy->host_instance_
                                         ->contentAccessControllerHostRef,
-                                    r_it->second)};
+                                    reader)};
                 },
                 [&](const YaAra::HostCallback::GetContentReaderDataForEvent&
                         request)
                     -> YaAra::HostCallback::GetContentReaderDataForEvent::
                         Response {
                     auto proxy = resolve_proxy(request.ara_dc_id);
-                    if (!proxy)
-                        return {{}};
-                    if (!proxy->host_instance_ ||
+                    if (!proxy || !proxy->host_instance_ ||
                         !proxy->host_instance_->contentAccessControllerInterface)
                         return {{}};
-                    auto r_it = proxy->content_reader_host_refs_.find(
-                        request.content_reader_host_ref);
-                    if (r_it == proxy->content_reader_host_refs_.end())
-                        return {{}};
+                    ARA::ARAContentReaderHostRef reader = nullptr;
+                    {
+                        std::lock_guard ref_lock(proxy->host_refs_mutex_);
+                        auto r_it = proxy->content_reader_host_refs_.find(
+                            request.content_reader_host_ref);
+                        if (r_it == proxy->content_reader_host_refs_.end())
+                            return {{}};
+                        reader = r_it->second;
+                    }
                     const void* data =
                         proxy->host_instance_->contentAccessControllerInterface
                             ->getContentReaderDataForEvent(
                                 proxy->host_instance_
                                     ->contentAccessControllerHostRef,
-                                r_it->second,
-                                request.event_index);
-                    if (!data)
-                        return {{}};
-                    switch (static_cast<ARA::ARAContentType>(
-                        request.content_type)) {
-                        case ARA::kARAContentTypeNotes: {
-                            const auto* e =
-                                static_cast<const ARA::ARAContentNote*>(data);
-                            std::vector<uint8_t> out(sizeof(*e));
-                            std::memcpy(out.data(), e, sizeof(*e));
-                            return {std::move(out)};
-                        }
-                        case ARA::kARAContentTypeTempoEntries: {
-                            const auto* e =
-                                static_cast<const ARA::ARAContentTempoEntry*>(data);
-                            std::vector<uint8_t> out(sizeof(*e));
-                            std::memcpy(out.data(), e, sizeof(*e));
-                            return {std::move(out)};
-                        }
-                        case ARA::kARAContentTypeBarSignatures: {
-                            const auto* e =
-                                static_cast<const ARA::ARAContentBarSignature*>(data);
-                            std::vector<uint8_t> out(sizeof(*e));
-                            std::memcpy(out.data(), e, sizeof(*e));
-                            return {std::move(out)};
-                        }
-                        case ARA::kARAContentTypeStaticTuning: {
-                            const auto* e =
-                                static_cast<const ARA::ARAContentTuning*>(data);
-                            const std::string name =
-                                e->name ? std::string(e->name) : std::string{};
-                            const uint32_t name_len =
-                                static_cast<uint32_t>(name.size());
-                            std::vector<uint8_t> out;
-                            out.reserve(sizeof(e->concertPitchFrequency) +
-                                        sizeof(e->tunings) +
-                                        sizeof(name_len) + name_len);
-                            auto push = [&](const void* p, size_t n) {
-                                const auto* b = static_cast<const uint8_t*>(p);
-                                out.insert(out.end(), b, b + n);
-                            };
-                            push(&e->concertPitchFrequency,
-                                 sizeof(e->concertPitchFrequency));
-                            push(&e->tunings,
-                                 sizeof(e->tunings));
-                            push(&name_len, sizeof(name_len));
-                            out.insert(out.end(), name.begin(), name.end());
-                            return {std::move(out)};
-                        }
-                        case ARA::kARAContentTypeKeySignatures: {
-                            const auto* e =
-                                static_cast<const ARA::ARAContentKeySignature*>(
-                                    data);
-                            const std::string name =
-                                e->name ? std::string(e->name) : std::string{};
-                            const uint32_t name_len =
-                                static_cast<uint32_t>(name.size());
-                            std::vector<uint8_t> out;
-                            out.reserve(sizeof(e->root) +
-                                        sizeof(e->intervals) +
-                                        sizeof(name_len) + name_len +
-                                        sizeof(e->position));
-                            auto push = [&](const void* p, size_t n) {
-                                const auto* b = static_cast<const uint8_t*>(p);
-                                out.insert(out.end(), b, b + n);
-                            };
-                            push(&e->root, sizeof(e->root));
-                            push(&e->intervals, sizeof(e->intervals));
-                            push(&name_len, sizeof(name_len));
-                            out.insert(out.end(), name.begin(), name.end());
-                            push(&e->position, sizeof(e->position));
-                            return {std::move(out)};
-                        }
-                        case ARA::kARAContentTypeSheetChords: {
-                            const auto* e =
-                                static_cast<const ARA::ARAContentChord*>(data);
-                            const std::string name =
-                                e->name ? std::string(e->name) : std::string{};
-                            const uint32_t name_len =
-                                static_cast<uint32_t>(name.size());
-                            std::vector<uint8_t> out;
-                            out.reserve(
-                                sizeof(e->root) + sizeof(e->bass) +
-                                sizeof(e->intervals) +
-                                sizeof(name_len) + name_len +
-                                sizeof(e->position));
-                            auto push = [&](const void* p, size_t n) {
-                                const auto* b =
-                                    static_cast<const uint8_t*>(p);
-                                out.insert(out.end(), b, b + n);
-                            };
-                            push(&e->root, sizeof(e->root));
-                            push(&e->bass, sizeof(e->bass));
-                            push(&e->intervals, sizeof(e->intervals));
-                            push(&name_len, sizeof(name_len));
-                            out.insert(out.end(),
-                                       name.begin(), name.end());
-                            push(&e->position, sizeof(e->position));
-                            return {std::move(out)};
-                        }
-                        default:
-                            return {{}};
-                    }
+                                reader, request.event_index);
+                    return {encode_ara_content_event(
+                        static_cast<ARA::ARAContentType>(request.content_type),
+                        data)};
                 },
                 [&](const YaAra::HostCallback::DestroyContentReader& request)
                     -> YaAra::HostCallback::DestroyContentReader::Response {
                     auto proxy = resolve_proxy(request.ara_dc_id);
                     if (!proxy)
                         return Ack{};
-                    auto it = proxy->content_reader_host_refs_.find(
-                        request.content_reader_host_ref);
-                    if (it != proxy->content_reader_host_refs_.end()) {
-                        if (proxy->host_instance_ &&
-                            proxy->host_instance_
-                                ->contentAccessControllerInterface) {
-                            proxy->host_instance_
-                                ->contentAccessControllerInterface
-                                ->destroyContentReader(
-                                    proxy->host_instance_
-                                        ->contentAccessControllerHostRef,
-                                    it->second);
-                        }
+                    ARA::ARAContentReaderHostRef reader = nullptr;
+                    {
+                        std::lock_guard ref_lock(proxy->host_refs_mutex_);
+                        auto it = proxy->content_reader_host_refs_.find(
+                            request.content_reader_host_ref);
+                        if (it == proxy->content_reader_host_refs_.end())
+                            return Ack{};
+                        reader = it->second;
                         proxy->content_reader_host_refs_.erase(it);
+                    }
+                    if (proxy->host_instance_ &&
+                        proxy->host_instance_->contentAccessControllerInterface) {
+                        proxy->host_instance_->contentAccessControllerInterface
+                            ->destroyContentReader(
+                                proxy->host_instance_
+                                    ->contentAccessControllerHostRef,
+                                reader);
                     }
                     return Ack{};
                 },
@@ -1345,11 +1291,43 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     return {ok != ARA::kARAFalse};
                 },
 #endif  // WITH_ARA
+            };
+        sockets_.plugin_host_callback_.receive_messages(
+            std::pair<Vst3Logger&, bool>(logger_, false),
+            [&]<typename T>(T& request) -> typename T::Response {
+#ifdef WITH_ARA
+                // These callbacks are only allowed while the host waits in
+                // certain document controller calls, and that is where a
+                // plugin on Windows makes them: on the host thread that is in
+                // the call. Those calls are sent with
+                // `send_mutually_recursive_message()`, so that thread can run
+                // them here.
+                if constexpr (ara_callback_runs_on_calling_thread<T>) {
+                    if (auto response = maybe_run_on_mutual_recursion_thread(
+                            [&]() -> typename T::Response {
+                                return handlers(request);
+                            })) {
+                        return std::move(*response);
+                    }
+                }
+#endif
+                return handlers(request);
             });
     });
 }
 
 Vst3PluginBridge::~Vst3PluginBridge() noexcept {
+#ifdef WITH_ARA
+    // The factory trampolines call into this bridge, so they are handed back
+    // first. A host still calling one afterwards gets null or nothing.
+    {
+        std::lock_guard lock(ara_factories_mutex_);
+        for (const auto& [factory_id, state] : ara_factories_) {
+            release_ara_factory_slot(state->slot);
+        }
+    }
+#endif
+
     try {
         // Drop all work make sure all sockets are closed
         plugin_host_->terminate();
@@ -1514,6 +1492,133 @@ Vst3PluginBridge::find_ara_document_controller(
             reinterpret_cast<AraDocumentControllerProxy*>(ref))
             return ptr;
     }
+    return nullptr;
+}
+
+const ARA::ARAFactory* Vst3PluginBridge::ara_factory(YaAraFactory&& factory) {
+    std::lock_guard lock(ara_factories_mutex_);
+    if (const auto it = ara_factories_.find(factory.factoryID);
+        it != ara_factories_.end()) {
+        return &it->second->factory;
+    }
+
+    auto state = std::make_unique<AraFactoryState>();
+    state->description = std::move(factory);
+    AraFactoryState* const state_ptr = state.get();
+    state->slot = acquire_ara_factory_slot(AraFactorySlotCallbacks{
+        .create_document_controller =
+            [this, state_ptr](
+                const ARA::ARADocumentControllerHostInstance* host_instance,
+                const ARA::ARADocumentProperties* properties) {
+                return create_ara_document_controller(
+                    *state_ptr, host_instance, properties);
+            },
+        .initialize =
+            [state_ptr](const ARA::ARAInterfaceConfiguration* configuration) {
+                if (configuration &&
+                    ARA_IMPLEMENTS_FIELD(configuration,
+                                         ARAInterfaceConfiguration,
+                                         desiredApiGeneration)) {
+                    state_ptr->api_generation =
+                        configuration->desiredApiGeneration;
+                }
+            },
+        .uninitialize =
+            [this, state_ptr]() {
+                state_ptr->api_generation = 0;
+                try {
+                    send_message(YaAra::UninitializeAra{
+                        .factory_id = state_ptr->description.factoryID});
+                } catch (const std::exception&) {
+                    // The Wine side is gone, so there is nothing left to
+                    // uninitialize
+                }
+            },
+    });
+    if (state->slot < 0) {
+        logger_.log(
+            "WARNING: All ARA factory slots are in use, the ARA factory \"" +
+            state->description.factoryID +
+            "\" cannot create document controllers");
+    }
+    state->factory = state->description.to_ara_factory(state->slot);
+
+    const ARA::ARAFactory* result = &state->factory;
+    ara_factories_.emplace(state->description.factoryID, std::move(state));
+
+    return result;
+}
+
+const ARA::ARADocumentControllerInstance*
+Vst3PluginBridge::create_ara_document_controller(
+    AraFactoryState& factory,
+    const ARA::ARADocumentControllerHostInstance* host_instance,
+    const ARA::ARADocumentProperties* properties) {
+    if (!host_instance) {
+        return nullptr;
+    }
+
+    const native_size_t ara_dc_id = next_ara_dc_id_.fetch_add(1);
+    const ARA::ARADocumentControllerInstance* dc_instance = nullptr;
+    try {
+        const auto* model_update =
+            ARA_IMPLEMENTS_FIELD(host_instance,
+                                 ARADocumentControllerHostInstance,
+                                 modelUpdateControllerInterface)
+                ? host_instance->modelUpdateControllerInterface
+                : nullptr;
+        YaAra::CreateDocumentController request{
+            .ara_dc_id = ara_dc_id,
+            .factory_id = factory.description.factoryID,
+            .document_properties = {},
+            .api_generation = factory.api_generation.load(),
+            .has_content_access =
+                ARA_IMPLEMENTS_FIELD(host_instance,
+                                     ARADocumentControllerHostInstance,
+                                     contentAccessControllerInterface) &&
+                host_instance->contentAccessControllerInterface,
+            .has_model_update = model_update != nullptr,
+            .has_playback_controller =
+                ARA_IMPLEMENTS_FIELD(host_instance,
+                                     ARADocumentControllerHostInstance,
+                                     playbackControllerInterface) &&
+                host_instance->playbackControllerInterface,
+            .model_update_has_document_data_changed =
+                model_update &&
+                ARA_IMPLEMENTS_FIELD(model_update,
+                                     ARAModelUpdateControllerInterface,
+                                     notifyDocumentDataChanged) &&
+                model_update->notifyDocumentDataChanged};
+        if (properties &&
+            ARA_IMPLEMENTS_FIELD(properties, ARADocumentProperties, name) &&
+            properties->name) {
+            request.document_properties.name = properties->name;
+        }
+
+        // Registered before the call, since the plugin may already call back
+        // into the host while it creates the document controller
+        dc_instance = register_ara_document_controller(
+            ara_dc_id, host_instance, &factory.factory);
+        const auto response = send_mutually_recursive_message(request);
+        if (std::holds_alternative<uint64_t>(response)) {
+            return dc_instance;
+        }
+
+        logger_.log(
+            "WARNING: The plugin did not create an ARA document controller "
+            "for \"" +
+            factory.description.factoryID + "\"");
+    } catch (const std::exception& error) {
+        logger_.log(
+            std::string("WARNING: Could not create an ARA document "
+                        "controller: ") +
+            error.what());
+    }
+
+    if (dc_instance) {
+        unregister_ara_document_controller(ara_dc_id);
+    }
+
     return nullptr;
 }
 

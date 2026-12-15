@@ -2031,7 +2031,8 @@ bool Vst3Logger::log_request(bool is_host_plugin,
     return log_request_base(is_host_plugin, [&](auto& msg) {
         msg << "YaAra::CreateDocumentController { ara_dc_id=" << r.ara_dc_id
             << ", name=\"" << r.document_properties.name << "\", factory_id=\""
-            << r.factory_id << "\" }";
+            << r.factory_id << "\", api_generation=" << r.api_generation
+            << " }";
     });
 }
 
@@ -2343,34 +2344,156 @@ bool Vst3Logger::log_request(
         });
 }
 
-bool Vst3Logger::log_request(
-    bool is_host_plugin,
-    const YaAra::IsAudioSourceContentAvailableDC& r) {
+static const char* ara_content_object_name(YaAra::AraContentObject object) {
+    switch (object) {
+        case YaAra::AraContentObject::audio_source:
+            return "audio_source";
+        case YaAra::AraContentObject::audio_modification:
+            return "audio_modification";
+        case YaAra::AraContentObject::playback_region:
+            return "playback_region";
+    }
+    return "unknown";
+}
+
+bool Vst3Logger::log_request(bool is_host_plugin,
+                             const YaAra::IsContentAvailableDC& r) {
     return log_request_base(
         is_host_plugin, Logger::Verbosity::all_events, [&](auto& msg) {
-            msg << "YaAra::IsAudioSourceContentAvailableDC { ara_dc_id="
+            msg << "YaAra::IsContentAvailableDC { ara_dc_id=" << r.ara_dc_id
+                << ", " << ara_content_object_name(r.object) << "="
+                << r.object_ref << ", content_type=" << r.content_type
+                << " }";
+        });
+}
+
+bool Vst3Logger::log_request(bool is_host_plugin,
+                             const YaAra::GetContentGradeDC& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::all_events, [&](auto& msg) {
+            msg << "YaAra::GetContentGradeDC { ara_dc_id=" << r.ara_dc_id
+                << ", " << ara_content_object_name(r.object) << "="
+                << r.object_ref << ", content_type=" << r.content_type
+                << " }";
+        });
+}
+
+bool Vst3Logger::log_request(bool is_host_plugin,
+                             const YaAra::CreateContentReaderDC& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::all_events, [&](auto& msg) {
+            msg << "YaAra::CreateContentReaderDC { ara_dc_id=" << r.ara_dc_id
+                << ", " << ara_content_object_name(r.object) << "="
+                << r.object_ref << ", content_type=" << r.content_type
+                << " }";
+        });
+}
+
+bool Vst3Logger::log_request(
+    bool is_host_plugin,
+    const YaAra::IsAudioSourceContentAnalysisIncompleteDC& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::all_events, [&](auto& msg) {
+            msg << "YaAra::IsAudioSourceContentAnalysisIncompleteDC { "
+                   "ara_dc_id="
+                << r.ara_dc_id << ", audio_source_ref=" << r.audio_source_ref
+                << ", content_type=" << r.content_type << " }";
+        });
+}
+
+bool Vst3Logger::log_request(bool is_host_plugin,
+                             const YaAra::GetProcessingAlgorithms& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::all_events, [&](auto& msg) {
+            msg << "YaAra::GetProcessingAlgorithms { ara_dc_id="
                 << r.ara_dc_id << " }";
         });
 }
 
 bool Vst3Logger::log_request(
     bool is_host_plugin,
-    const YaAra::GetAudioSourceContentGradeDC& r) {
+    const YaAra::GetProcessingAlgorithmForAudioSource& r) {
     return log_request_base(
         is_host_plugin, Logger::Verbosity::all_events, [&](auto& msg) {
-            msg << "YaAra::GetAudioSourceContentGradeDC { ara_dc_id="
-                << r.ara_dc_id << ", content_type=" << r.content_type << " }";
+            msg << "YaAra::GetProcessingAlgorithmForAudioSource { ara_dc_id="
+                << r.ara_dc_id << ", audio_source_ref=" << r.audio_source_ref
+                << " }";
         });
 }
 
 bool Vst3Logger::log_request(
     bool is_host_plugin,
-    const YaAra::CreateAudioSourceContentReaderDC& r) {
+    const YaAra::RequestProcessingAlgorithmForAudioSource& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::most_events, [&](auto& msg) {
+            msg << "YaAra::RequestProcessingAlgorithmForAudioSource { "
+                   "ara_dc_id="
+                << r.ara_dc_id << ", audio_source_ref=" << r.audio_source_ref
+                << ", algorithm_index=" << r.algorithm_index << " }";
+        });
+}
+
+bool Vst3Logger::log_request(bool is_host_plugin,
+                             const YaAra::IsLicensedForCapabilities& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::most_events, [&](auto& msg) {
+            msg << "YaAra::IsLicensedForCapabilities { ara_dc_id="
+                << r.ara_dc_id << ", run_modal_activation_dialog_if_needed="
+                << r.run_modal_activation_dialog_if_needed
+                << ", content_types=" << r.content_types.size()
+                << ", transformation_flags=" << r.transformation_flags
+                << " }";
+        });
+}
+
+bool Vst3Logger::log_request(bool is_host_plugin,
+                             const YaAra::StoreAudioSourceToAudioFileChunk& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::most_events, [&](auto& msg) {
+            msg << "YaAra::StoreAudioSourceToAudioFileChunk { ara_dc_id="
+                << r.ara_dc_id << ", audio_source_ref=" << r.audio_source_ref
+                << " }";
+        });
+}
+
+bool Vst3Logger::log_request(
+    bool is_host_plugin,
+    const YaAra::IsAudioModificationPreservingAudioSourceSignal& r) {
     return log_request_base(
         is_host_plugin, Logger::Verbosity::all_events, [&](auto& msg) {
-            msg << "YaAra::CreateAudioSourceContentReaderDC { ara_dc_id="
-                << r.ara_dc_id << " }";
+            msg << "YaAra::IsAudioModificationPreservingAudioSourceSignal { "
+                   "ara_dc_id="
+                << r.ara_dc_id
+                << ", audio_modification_ref=" << r.audio_modification_ref
+                << " }";
         });
+}
+
+bool Vst3Logger::log_request(bool is_host_plugin,
+                             const YaAra::UninitializeAra& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::most_events, [&](auto& msg) {
+            msg << "YaAra::UninitializeAra { factory_id=\"" << r.factory_id
+                << "\" }";
+        });
+}
+
+void Vst3Logger::log_response(
+    bool is_host_plugin,
+    const YaAra::GetProcessingAlgorithms::Response& r) {
+    log_response_base(is_host_plugin, [&](auto& msg) {
+        msg << "{ " << r.algorithms.size() << " algorithms }";
+    });
+}
+
+void Vst3Logger::log_response(
+    bool is_host_plugin,
+    const YaAra::StoreAudioSourceToAudioFileChunk::Response& r) {
+    log_response_base(is_host_plugin, [&](auto& msg) {
+        msg << "{ result=" << r.result << ", document_archive_id=\""
+            << r.document_archive_id
+            << "\", open_automatically=" << r.open_automatically << " }";
+    });
 }
 
 bool Vst3Logger::log_request(
