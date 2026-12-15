@@ -145,6 +145,38 @@ pub fn get_elf_architecture(path: &Path) -> Result<LibArchitecture> {
     }
 }
 
+/// Check whether a `.so` file is one of yabridge's own libraries: a copy of a chainloader or of an
+/// older `libyabridge`, or a symlink to one. Leftover files are only ever removed when this returns
+/// true. A plugin directory can also contain native Linux plugins and other libraries, and those
+/// must never be touched.
+pub fn is_yabridge_library(path: &Path) -> bool {
+    // Every yabridge library exports `yabridge_version`, and the versions from before that symbol
+    // existed contain the name of the host binary they spawn
+    const MARKERS: [&[u8]; 2] = [b"yabridge_version", b"yabridge-host"];
+    const ELF_MAGIC: &[u8] = b"\x7fELF";
+
+    // A symlink to a library that has since been removed can no longer be read, but its target
+    // still tells us what it was
+    if let Ok(target) = fs::read_link(path)
+        && target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("libyabridge"))
+    {
+        return true;
+    }
+
+    match fs::read(path) {
+        Ok(bytes) => {
+            bytes.starts_with(ELF_MAGIC)
+                && MARKERS
+                    .iter()
+                    .any(|marker| bytes.windows(marker.len()).any(|window| window == *marker))
+        }
+        Err(_) => false,
+    }
+}
+
 /// Get the type of a file, if it exists.
 pub fn get_file_type(path: PathBuf) -> Option<NativeFile> {
     match path.symlink_metadata() {
@@ -510,4 +542,59 @@ pub fn wrap(text: &str) -> String {
     let options = textwrap::Options::with_termwidth().subsequent_indent("    ");
 
     textwrap::fill(text, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "yabridgectl-test-{}-{}",
+            name,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        dir
+    }
+
+    #[test]
+    fn only_yabridge_libraries_count_as_leftovers() {
+        let dir = scratch_dir("leftovers");
+        let write = |name: &str, contents: &[u8]| {
+            let path = dir.join(name);
+            fs::File::create(&path)
+                .unwrap()
+                .write_all(contents)
+                .unwrap();
+
+            path
+        };
+
+        let chainloader = write("chainloader.so", b"\x7fELF\x02\x01\x01 yabridge_version ");
+        let old_library = write("old.so", b"\x7fELF\x02\x01\x01 yabridge-host.exe ");
+        let native_plugin = write("native-plugin.so", b"\x7fELF\x02\x01\x01 some other plugin");
+        let text_file = write("notes.so", b"mentions yabridge_version, is not a library");
+
+        assert!(is_yabridge_library(&chainloader));
+        assert!(is_yabridge_library(&old_library));
+        assert!(!is_yabridge_library(&native_plugin));
+        assert!(!is_yabridge_library(&text_file));
+        assert!(!is_yabridge_library(&dir.join("does-not-exist.so")));
+
+        // A symlink to a yabridge library that has been removed is still a leftover, a symlink to
+        // anything else is not
+        let dangling_link = dir.join("dangling.so");
+        unix_fs::symlink(dir.join("removed/libyabridge-vst2.so"), &dangling_link).unwrap();
+        assert!(is_yabridge_library(&dangling_link));
+
+        let other_link = dir.join("other-link.so");
+        unix_fs::symlink(&native_plugin, &other_link).unwrap();
+        assert!(!is_yabridge_library(&other_link));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -50,11 +50,15 @@ pub fn remove_directory(config: &mut Config, path: &Path) -> Result<()> {
     config.write()?;
 
     // Ask the user to remove any leftover files to prevent possible future problems and out of date
-    // copies
-    let orphan_files = files::index(path, &HashSet::new()).so_files;
+    // copies. Only yabridge's own files count, the directory may contain other `.so` files.
+    let orphan_files: Vec<_> = files::index(path, &HashSet::new())
+        .so_files
+        .into_iter()
+        .filter(|file| util::is_yabridge_library(file.path()))
+        .collect();
     if !orphan_files.is_empty() {
         println!(
-            "Warning: Found {} leftover .so files still in this directory:",
+            "Warning: Found {} leftover yabridge .so files still in this directory:",
             orphan_files.len()
         );
 

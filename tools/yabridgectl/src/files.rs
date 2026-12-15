@@ -451,9 +451,12 @@ impl SearchResults {
             .collect()
     }
 
-    /// Find all `.so` files in the search results that do not belong to a VST2 plugin `.dll` file.
-    /// This depends on the VST2 installation location setting. Centralized VST2 and VST3 orphans
-    /// should be detected separately.
+    /// Find all of yabridge's own `.so` files in the search results that do not belong to a VST2
+    /// plugin `.dll` file. This depends on the VST2 installation location setting. Centralized VST2
+    /// and VST3 orphans should be detected separately.
+    ///
+    /// Other `.so` files, like native Linux plugins that live in the same directory, are never
+    /// reported here. Everything this returns can get removed.
     pub fn vst2_inline_orphans(&self, config: &Config) -> Vec<&NativeFile> {
         // We need to store these in a map so we can easily entries with corresponding `.dll` files
         let mut orphans: HashMap<&Path, &NativeFile> = self
@@ -476,7 +479,11 @@ impl SearchResults {
             }
         }
 
-        orphans.values().cloned().collect()
+        orphans
+            .values()
+            .cloned()
+            .filter(|file| crate::util::is_yabridge_library(file.path()))
+            .collect()
     }
 }
 
