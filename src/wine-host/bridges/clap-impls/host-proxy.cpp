@@ -562,7 +562,16 @@ void CLAP_ABI clap_host_proxy::ext_voice_info_changed(const clap_host_t* host) {
 }
 
 void clap_host_proxy::async_schedule_timer_support_timer(clap_id timer_id) {
-    auto& clap_timer = timers_.at(timer_id);
+    // A plugin may unregister a timer from within that timer's own `on_timer()`
+    // callback, in which case there is nothing left to schedule. Looking the
+    // timer up with `at()` here used to throw into the main event loop, which
+    // has nothing that catches it.
+    const auto timer_it = timers_.find(timer_id);
+    if (timer_it == timers_.end()) {
+        return;
+    }
+
+    auto& clap_timer = timer_it->second;
 
     // Try to keep a steady framerate, but add in tiny delays so this timer
     // can't starve our other main thread tasks for resources
