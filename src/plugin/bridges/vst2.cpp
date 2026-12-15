@@ -676,7 +676,7 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
             {
                 std::unique_lock lock(incoming_resize_mutex_);
                 if (incoming_resize_) {
-                    const auto& [width, height] = *incoming_resize_;
+                    const auto [width, height] = *incoming_resize_;
                     incoming_resize_.reset();
                     lock.unlock();
 
