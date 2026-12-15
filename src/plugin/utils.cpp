@@ -39,7 +39,8 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
 fs::path normalize_plugin_path(const fs::path& windows_library_path,
                                PluginType plugin_type);
 std::variant<OverridenWinePrefix, fs::path, DefaultWinePrefix> find_wine_prefix(
-    fs::path windows_plugin_path);
+    fs::path windows_plugin_path,
+    const fs::path& windows_library_link_path);
 
 PluginInfo::PluginInfo(PluginType plugin_type,
                        const ghc::filesystem::path& plugin_path,
@@ -50,13 +51,15 @@ PluginInfo::PluginInfo(PluginType plugin_type,
       // VST3 plugins that come in a module we should be loading that module
       // instead of the `.vst3` file within in, which is where
       // `windows_plugin_path` comes in.
-      windows_library_path_(find_plugin_library(native_library_path_,
-                                                plugin_type,
-                                                prefer_32bit_vst3)),
+      windows_library_link_path_(find_plugin_library(native_library_path_,
+                                                     plugin_type,
+                                                     prefer_32bit_vst3)),
+      windows_library_path_(fs::canonical(windows_library_link_path_)),
       plugin_arch_(find_dll_architecture(windows_library_path_)),
       windows_plugin_path_(
           normalize_plugin_path(windows_library_path_, plugin_type)),
-      wine_prefix_(find_wine_prefix(windows_plugin_path_)) {}
+      wine_prefix_(find_wine_prefix(windows_plugin_path_,
+                                    windows_library_link_path_)) {}
 
 ProcessEnvironment PluginInfo::create_host_env() const {
     ProcessEnvironment env(environ);
@@ -191,9 +194,9 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
             fs::path plugin_path(this_plugin_path);
             plugin_path.replace_extension(".clap-win");
             if (fs::exists(plugin_path)) {
-                // Also resolve symlinks here, to support symlinked plugins.
+                // The caller resolves symlinks, to support symlinked plugins.
                 // This is the default in yabridgectl 4.0.
-                return fs::canonical(plugin_path);
+                return plugin_path;
             }
 
             // In case this files does not exist and our `.so` file is a
@@ -203,7 +206,7 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
             fs::path alternative_plugin_path = fs::canonical(this_plugin_path);
             alternative_plugin_path.replace_extension(".clap-win");
             if (fs::exists(alternative_plugin_path)) {
-                return fs::canonical(alternative_plugin_path);
+                return alternative_plugin_path;
             }
 
             // This function is used in the constructor's initializer list so we
@@ -219,8 +222,9 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
             plugin_path.replace_extension(".dll");
             plugin_path = with_extension_as_on_disk(plugin_path);
             if (fs::exists(plugin_path)) {
-                // Also resolve symlinks here, to support symlinked .dll files
-                return fs::canonical(plugin_path);
+                // The caller resolves symlinks, to support symlinked .dll
+                // files
+                return plugin_path;
             }
 
             // In case this files does not exist and our `.so` file is a
@@ -232,7 +236,7 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
             alternative_plugin_path =
                 with_extension_as_on_disk(alternative_plugin_path);
             if (fs::exists(alternative_plugin_path)) {
-                return fs::canonical(alternative_plugin_path);
+                return alternative_plugin_path;
             }
 
             // This function is used in the constructor's initializer list so we
@@ -289,11 +293,11 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
             // but you never know!)
             // NOLINTNEXTLINE(bugprone-branch-clone)
             if (prefer_32bit_vst3 && fs::exists(candidate_path_32bit)) {
-                return fs::canonical(candidate_path_32bit);
+                return candidate_path_32bit;
             } else if (fs::exists(candidate_path_64bit)) {
-                return fs::canonical(candidate_path_64bit);
+                return candidate_path_64bit;
             } else if (fs::exists(candidate_path_32bit)) {
-                return fs::canonical(candidate_path_32bit);
+                return candidate_path_32bit;
             }
 
             throw std::runtime_error(
@@ -344,10 +348,41 @@ fs::path normalize_plugin_path(const fs::path& windows_library_path,
 }
 
 std::variant<OverridenWinePrefix, fs::path, DefaultWinePrefix> find_wine_prefix(
-    fs::path windows_plugin_path) {
+    fs::path windows_plugin_path,
+    const fs::path& windows_library_link_path) {
     // NOLINTNEXTLINE(concurrency-mt-unsafe)
     if (const auto prefix = getenv("WINEPREFIX")) {
         return OverridenWinePrefix{prefix};
+    }
+
+    // The plugin file may itself be a symlink that leads out of the prefix,
+    // for instance to a plugin stored on another disk. Resolving every
+    // symlink first would then never look inside of that prefix, so the
+    // links are followed one at a time and every location along the way is
+    // checked.
+    constexpr int max_symlink_depth = 40;
+    fs::path current_path = windows_library_link_path;
+    for (int depth = 0; depth < max_symlink_depth; depth++) {
+        if (const std::optional<fs::path> dosdevices_dir =
+                find_dominating_file("dosdevices", current_path,
+                                     fs::is_directory)) {
+            return dosdevices_dir->parent_path();
+        }
+
+        std::error_code error;
+        if (!fs::is_symlink(current_path, error) || error) {
+            break;
+        }
+
+        const fs::path target = fs::read_symlink(current_path, error);
+        if (error) {
+            break;
+        }
+
+        current_path =
+            target.is_absolute()
+                ? target
+                : (current_path.parent_path() / target).lexically_normal();
     }
 
     const std::optional<fs::path> dosdevices_dir = find_dominating_file(

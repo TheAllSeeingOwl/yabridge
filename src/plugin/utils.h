@@ -116,6 +116,15 @@ struct PluginInfo {
 
    private:
     /**
+     * Where we found the Windows library, before resolving any symlinks. This
+     * is usually a symlink created by yabridgectl. The Wine prefix is looked
+     * for along the chain of symlinks that starts here, because the last link
+     * may lead out of the prefix, for instance to a plugin stored on another
+     * disk.
+     */
+    const ghc::filesystem::path windows_library_link_path_;
+
+    /**
      * The path to the Windows library (`.dll` or `.vst3`, not to be confused
      * with a `.vst3` bundle) that we're targeting. This should **not** be
      * passed to the plugin host and `windows_plugin_path_` should be used
