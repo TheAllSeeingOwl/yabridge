@@ -1743,20 +1743,28 @@ std::optional<AudioShmBuffer::Config> Vst3Bridge::setup_shared_audio_buffers(
 
 size_t Vst3Bridge::register_object_instance(
     Steinberg::IPtr<Steinberg::FUnknown> object) {
-    std::unique_lock lock(object_instances_mutex_);
-
     const size_t instance_id = generate_instance_id();
-    object_instances_.emplace(instance_id, std::move(object));
+
+    // The exclusive lock is only held while the map itself changes. Starting
+    // the audio thread below takes a while, and the audio threads of all
+    // other instances need shared access to this map for every block they
+    // process. The address of a map element does not change afterwards.
+    Vst3PluginInstance* instance;
+    {
+        std::unique_lock lock(object_instances_mutex_);
+        instance =
+            &object_instances_.emplace(instance_id, std::move(object))
+                 .first->second;
+    }
 
     // If the object supports `IComponent` or `IAudioProcessor`,
     // then we'll set up a dedicated thread for function calls for
     // those interfaces.
-    if (object_instances_.at(instance_id).interfaces.audio_processor ||
-        object_instances_.at(instance_id).interfaces.component) {
+    if (instance->interfaces.audio_processor ||
+        instance->interfaces.component) {
         std::promise<void> socket_listening_latch;
 
-        object_instances_.at(instance_id)
-            .audio_processor_handler = Win32Thread([&, instance_id]() {
+        instance->audio_processor_handler = Win32Thread([&, instance_id]() {
             set_realtime_priority(true);
 
             // XXX: Like with VST2 worker threads, when using plugin groups the

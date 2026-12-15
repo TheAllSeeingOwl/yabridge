@@ -1064,22 +1064,30 @@ std::optional<AudioShmBuffer::Config> ClapBridge::setup_shared_audio_buffers(
 void ClapBridge::register_plugin_instance(
     const clap_plugin* plugin,
     std::unique_ptr<clap_host_proxy> host_proxy) {
-    std::unique_lock lock(object_instances_mutex_);
-
     assert(plugin);
     assert(host_proxy);
 
     // This instance ID has already been generated because the host proxy has to
     // be created before the plugin instance
     const size_t instance_id = host_proxy->owner_instance_id();
-    object_instances_.emplace(
-        instance_id, ClapPluginInstance(plugin, std::move(host_proxy)));
+    // The exclusive lock is only held while the map itself changes. Starting
+    // the audio thread below takes a while, and the audio threads of all
+    // other instances need shared access to this map for every block they
+    // process. The address of a map element does not change afterwards.
+    ClapPluginInstance* instance;
+    {
+        std::unique_lock lock(object_instances_mutex_);
+        instance = &object_instances_
+                        .emplace(instance_id,
+                                 ClapPluginInstance(plugin,
+                                                    std::move(host_proxy)))
+                        .first->second;
+    }
 
     // Every plugin instance gets its own audio thread along with sockets for
     // host->plugin control messages and plugin->host callbacks
     std::promise<void> socket_listening_latch;
-    object_instances_.at(instance_id)
-        .audio_thread_handler = Win32Thread([&, instance_id]() {
+    instance->audio_thread_handler = Win32Thread([&, instance_id]() {
         set_realtime_priority(true);
 
         // XXX: Like with VST2 worker threads, when using plugin groups the
