@@ -20,8 +20,10 @@ Vst3PlugViewProxy::ConstructArgs::ConstructArgs() noexcept {}
 
 Vst3PlugViewProxy::ConstructArgs::ConstructArgs(
     Steinberg::IPtr<Steinberg::FUnknown> object,
-    size_t owner_instance_id) noexcept
+    size_t owner_instance_id,
+    size_t plug_view_id) noexcept
     : owner_instance_id(owner_instance_id),
+      plug_view_id(plug_view_id),
       plug_view_args(object),
       parameter_finder_args(object),
       plug_view_content_scale_support_args(object) {}

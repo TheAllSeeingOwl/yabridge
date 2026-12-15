@@ -104,7 +104,8 @@ Vst3PlugViewProxyImpl::~Vst3PlugViewProxyImpl() noexcept {
     //       them.
     try {
         bridge_.send_mutually_recursive_message(
-            Vst3PlugViewProxy::Destruct{.owner_instance_id = owner_instance_id()});
+            Vst3PlugViewProxy::Destruct{.owner_instance_id = owner_instance_id(),
+                                        .plug_view_id = plug_view_id()});
     } catch (const std::exception&) {
         // The Wine host is gone; the view it owned went with it.
     }

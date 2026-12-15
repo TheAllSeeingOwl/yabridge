@@ -47,7 +47,8 @@ class Vst3PlugViewProxy : public YaPlugView,
          * we'll support any interfaces this object also supports.
          */
         ConstructArgs(Steinberg::IPtr<FUnknown> object,
-                      size_t owner_instance_id) noexcept;
+                      size_t owner_instance_id,
+                      size_t plug_view_id) noexcept;
 
         /**
          * The unique instance identifier of the proxy object that returned this
@@ -55,6 +56,14 @@ class Vst3PlugViewProxy : public YaPlugView,
          * `IPlugView*` when the host calls a function on this object.
          */
         native_size_t owner_instance_id;
+
+        /**
+         * Identifies this view among the views its owner has created. The
+         * Wine side only keeps the most recently created view, and it uses
+         * this to tell whether a `Destruct` message is about that view or
+         * about an older one whose proxy the host only releases now.
+         */
+        native_size_t plug_view_id = 0;
 
         YaPlugView::ConstructArgs plug_view_args;
 
@@ -65,6 +74,7 @@ class Vst3PlugViewProxy : public YaPlugView,
         template <typename S>
         void serialize(S& s) {
             s.value8b(owner_instance_id);
+            s.value8b(plug_view_id);
             s.object(plug_view_args);
             s.object(parameter_finder_args);
             s.object(plug_view_content_scale_support_args);
@@ -91,10 +101,12 @@ class Vst3PlugViewProxy : public YaPlugView,
         using Response = Ack;
 
         native_size_t owner_instance_id;
+        native_size_t plug_view_id;
 
         template <typename S>
         void serialize(S& s) {
             s.value8b(owner_instance_id);
+            s.value8b(plug_view_id);
         }
     };
 
@@ -111,6 +123,13 @@ class Vst3PlugViewProxy : public YaPlugView,
      */
     inline size_t owner_instance_id() const noexcept {
         return arguments_.owner_instance_id;
+    }
+
+    /**
+     * Get the ID of this view, see `ConstructArgs::plug_view_id`.
+     */
+    inline size_t plug_view_id() const noexcept {
+        return arguments_.plug_view_id;
     }
 
    private:

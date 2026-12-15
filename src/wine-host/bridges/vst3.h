@@ -219,6 +219,13 @@ struct Vst3PluginInstance {
     std::optional<Vst3PlugViewInterfaces> plug_view_instance;
 
     /**
+     * The ID of the view in `plug_view_instance`, increased for every view the
+     * plugin creates for this object. See
+     * `Vst3PlugViewProxy::ConstructArgs::plug_view_id`.
+     */
+    size_t plug_view_id = 0;
+
+    /**
      * Used to make sure that `IPlugView::getSize()` can never be called at the
      * same time as `IAudioProcessor::setProcessing()`.
      *

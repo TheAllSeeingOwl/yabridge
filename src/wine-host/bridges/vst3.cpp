@@ -145,8 +145,14 @@ void Vst3Bridge::run() {
                         const auto& [instance, _] =
                             get_instance(request.owner_instance_id);
 
-                        instance.plug_view_instance.reset();
-                        instance.plug_frame_proxy.reset();
+                        // We only keep the most recently created view. A host
+                        // may create a second view before it releases the
+                        // first one, and that release must not take the view
+                        // that is still in use with it.
+                        if (request.plug_view_id == instance.plug_view_id) {
+                            instance.plug_view_instance.reset();
+                            instance.plug_frame_proxy.reset();
+                        }
                     })
                     .wait();
 
@@ -573,13 +579,15 @@ void Vst3Bridge::run() {
                                 if (plug_view) {
                                     instance.plug_view_instance.emplace(
                                         plug_view);
+                                    instance.plug_view_id += 1;
 
                                     // We'll create a proxy so the host can call
                                     // functions on this `IPlugView` object
                                     return std::make_optional<
                                         Vst3PlugViewProxy::ConstructArgs>(
                                         instance.plug_view_instance->plug_view,
-                                        request.instance_id);
+                                        request.instance_id,
+                                        instance.plug_view_id);
                                 } else {
                                     instance.plug_view_instance.reset();
 
