@@ -308,7 +308,7 @@ Editor::Editor(MainContext& main_context,
               xcb_generic_error_t* error = nullptr;
               const xcb_query_tree_cookie_t query_cookie =
                   xcb_query_tree(x11_connection.get(), parent_window);
-              const std::unique_ptr<xcb_query_tree_reply_t> query_reply(
+              const xcb_unique_ptr<xcb_query_tree_reply_t> query_reply(
                   xcb_query_tree_reply(x11_connection.get(), query_cookie,
                                        &error));
               THROW_X11_ERROR(error);
@@ -444,7 +444,7 @@ std::optional<Size> Editor::check_size_mismatch() {
     xcb_generic_error_t* error = nullptr;
     const xcb_get_geometry_cookie_t cookie =
         xcb_get_geometry(x11_connection_.get(), wrapper_window_.window_);
-    const std::unique_ptr<xcb_get_geometry_reply_t> geom(
+    const xcb_unique_ptr<xcb_get_geometry_reply_t> geom(
         xcb_get_geometry_reply(x11_connection_.get(), cookie, &error));
 
     if (error) {
@@ -479,7 +479,7 @@ std::array<int16_t, 2> Editor::get_parent_window_offset() {
         get_root_window(*x11_connection_, parent_window_);
     const xcb_translate_coordinates_cookie_t coord_cookie =
         xcb_translate_coordinates(x11_connection_.get(), parent_window_, root, 0, 0);
-    const std::unique_ptr<xcb_translate_coordinates_reply_t> coord_reply(
+    const xcb_unique_ptr<xcb_translate_coordinates_reply_t> coord_reply(
         xcb_translate_coordinates_reply(x11_connection_.get(), coord_cookie, &error));
     THROW_X11_ERROR(error);
 
@@ -529,7 +529,7 @@ void Editor::handle_x11_events() noexcept {
     //       function calls involving it will fail. All functions called from
     //       here should be able to handle that cleanly.
     try {
-        std::unique_ptr<xcb_generic_event_t> generic_event;
+        xcb_unique_ptr<xcb_generic_event_t> generic_event;
         while (generic_event.reset(xcb_poll_for_event(x11_connection_.get())),
                generic_event != nullptr) {
             const uint8_t event_type =
@@ -911,7 +911,7 @@ void Editor::set_input_focus(bool grab) const {
     xcb_generic_error_t* error = nullptr;
     const xcb_get_input_focus_cookie_t focus_cookie =
         xcb_get_input_focus(x11_connection_.get());
-    const std::unique_ptr<xcb_get_input_focus_reply_t> focus_reply(
+    const xcb_unique_ptr<xcb_get_input_focus_reply_t> focus_reply(
         xcb_get_input_focus_reply(x11_connection_.get(), focus_cookie, &error));
     THROW_X11_ERROR(error);
 
@@ -986,7 +986,7 @@ std::optional<uint16_t> Editor::get_active_modifiers() const noexcept {
     xcb_generic_error_t* error = nullptr;
     const xcb_query_pointer_cookie_t query_pointer_cookie =
         xcb_query_pointer(x11_connection_.get(), wine_window_);
-    const std::unique_ptr<xcb_query_pointer_reply_t> query_pointer_reply(
+    const xcb_unique_ptr<xcb_query_pointer_reply_t> query_pointer_reply(
         xcb_query_pointer_reply(x11_connection_.get(), query_pointer_cookie,
                                 &error));
     if (error) {
@@ -1006,7 +1006,7 @@ std::optional<POINT> Editor::get_current_pointer_position() const noexcept {
     xcb_generic_error_t* error = nullptr;
     const xcb_query_pointer_cookie_t query_pointer_cookie =
         xcb_query_pointer(x11_connection_.get(), wine_window_);
-    const std::unique_ptr<xcb_query_pointer_reply_t> query_pointer_reply(
+    const xcb_unique_ptr<xcb_query_pointer_reply_t> query_pointer_reply(
         xcb_query_pointer_reply(x11_connection_.get(), query_pointer_cookie,
                                 &error));
     if (error) {
@@ -1054,7 +1054,7 @@ bool Editor::is_wine_window_active() const {
     const xcb_get_property_cookie_t property_cookie =
         xcb_get_property(x11_connection_.get(), false, root_window,
                          active_window_property_, XCB_ATOM_WINDOW, 0, 1);
-    const std::unique_ptr<xcb_get_property_reply_t> property_reply(
+    const xcb_unique_ptr<xcb_get_property_reply_t> property_reply(
         xcb_get_property_reply(x11_connection_.get(), property_cookie, &error));
     THROW_X11_ERROR(error);
 
@@ -1133,7 +1133,7 @@ bool Editor::supports_ewmh_active_window() const {
     const xcb_get_property_cookie_t property_cookie =
         xcb_get_property(x11_connection_.get(), false, root_window,
                          active_window_property_, XCB_ATOM_WINDOW, 0, 1);
-    const std::unique_ptr<xcb_get_property_reply_t> property_reply(
+    const xcb_unique_ptr<xcb_get_property_reply_t> property_reply(
         xcb_get_property_reply(x11_connection_.get(), property_cookie, &error));
     THROW_X11_ERROR(error);
 
@@ -1147,7 +1147,7 @@ bool Editor::supports_ewmh_active_window() const {
 void Editor::do_reparent(xcb_window_t child, xcb_window_t new_parent) const {
     const xcb_void_cookie_t reparent_cookie = xcb_reparent_window_checked(
         x11_connection_.get(), child, new_parent, 0, 0);
-    if (std::unique_ptr<xcb_generic_error_t> reparent_error(
+    if (xcb_unique_ptr<xcb_generic_error_t> reparent_error(
             xcb_request_check(x11_connection_.get(), reparent_cookie));
         reparent_error) {
         // When the reparent fails, we always want to log this, regardless of
@@ -1166,7 +1166,7 @@ void Editor::do_reparent(xcb_window_t child, xcb_window_t new_parent) const {
         xcb_generic_error_t* error = nullptr;
         const xcb_query_pointer_cookie_t query_pointer_cookie =
             xcb_query_pointer(x11_connection_.get(), child);
-        const std::unique_ptr<xcb_query_pointer_reply_t> query_pointer_reply(
+        const xcb_unique_ptr<xcb_query_pointer_reply_t> query_pointer_reply(
             xcb_query_pointer_reply(x11_connection_.get(), query_pointer_cookie,
                                     &error));
         if (error) {
@@ -1286,7 +1286,7 @@ llvm::SmallVector<xcb_window_t, 8> find_ancestor_windows(
     xcb_generic_error_t* error = nullptr;
     xcb_query_tree_cookie_t query_cookie =
         xcb_query_tree(&x11_connection, starting_at);
-    std::unique_ptr<xcb_query_tree_reply_t> query_reply(
+    xcb_unique_ptr<xcb_query_tree_reply_t> query_reply(
         xcb_query_tree_reply(&x11_connection, query_cookie, &error));
     THROW_X11_ERROR(error);
 
@@ -1318,7 +1318,7 @@ std::optional<xcb_window_t> find_host_window(
         const xcb_get_property_cookie_t property_cookie =
             xcb_get_property(&x11_connection, false, *window,
                              xcb_window_role_property, XCB_ATOM_WINDOW, 0, 1);
-        const std::unique_ptr<xcb_get_property_reply_t> property_reply(
+        const xcb_unique_ptr<xcb_get_property_reply_t> property_reply(
             xcb_get_property_reply(&x11_connection, property_cookie, &error));
         if (error) {
             free(error);
@@ -1340,8 +1340,8 @@ std::optional<xcb_window_t> find_host_window_from_query_tree(
     const xcb_query_tree_cookie_t cookie =
         xcb_query_tree(&x11_connection, window_id);
     xcb_generic_error_t* error = nullptr;
-    const std::unique_ptr<xcb_query_tree_reply_t, decltype(&free)> reply(
-        xcb_query_tree_reply(&x11_connection, cookie, &error), free);
+    const xcb_unique_ptr<xcb_query_tree_reply_t> reply(
+        xcb_query_tree_reply(&x11_connection, cookie, &error));
 
     if (!error && reply) {
         if (const xcb_window_t actual_parent = reply->parent;
@@ -1363,7 +1363,7 @@ bool is_child_window_or_same(
     xcb_generic_error_t* error = nullptr;
     xcb_query_tree_cookie_t query_cookie =
         xcb_query_tree(&x11_connection, child);
-    std::unique_ptr<xcb_query_tree_reply_t> query_reply(
+    xcb_unique_ptr<xcb_query_tree_reply_t> query_reply(
         xcb_query_tree_reply(&x11_connection, query_cookie, &error));
     THROW_X11_ERROR(error);
 
@@ -1389,7 +1389,7 @@ xcb_atom_t get_atom_by_name(xcb_connection_t& x11_connection,
     xcb_generic_error_t* error = nullptr;
     xcb_intern_atom_cookie_t atom_cookie =
         xcb_intern_atom(&x11_connection, true, strlen(atom_name), atom_name);
-    std::unique_ptr<xcb_intern_atom_reply_t> atom_reply(
+    xcb_unique_ptr<xcb_intern_atom_reply_t> atom_reply(
         xcb_intern_atom_reply(&x11_connection, atom_cookie, &error));
     THROW_X11_ERROR(error);
 
@@ -1401,7 +1401,7 @@ xcb_window_t get_root_window(xcb_connection_t& x11_connection,
     xcb_generic_error_t* error = nullptr;
     const xcb_query_tree_cookie_t query_cookie =
         xcb_query_tree(&x11_connection, window);
-    const std::unique_ptr<xcb_query_tree_reply_t> query_reply(
+    const xcb_unique_ptr<xcb_query_tree_reply_t> query_reply(
         xcb_query_tree_reply(&x11_connection, query_cookie, &error));
     THROW_X11_ERROR(error);
 

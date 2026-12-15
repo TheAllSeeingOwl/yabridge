@@ -19,6 +19,7 @@
 #include "use-linux-asio.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <optional>
@@ -48,6 +49,22 @@ class HostBridge;
  */
 uint32_t WINAPI
 win32_thread_trampoline(fu2::unique_function<void()>* entry_point);
+
+/**
+ * Frees an object with `free()`. XCB hands out its replies, events and errors
+ * as memory allocated with `malloc()`.
+ */
+struct FreeDeleter {
+    void operator()(void* object) const noexcept { free(object); }
+};
+
+/**
+ * Owns a reply, event or error returned by an XCB function. A plain
+ * `std::unique_ptr<T>` would release these with `delete`, which is not allowed
+ * for memory that came from `malloc()`.
+ */
+template <typename T>
+using xcb_unique_ptr = std::unique_ptr<T, FreeDeleter>;
 
 /**
  * A simple RAII wrapper around the Win32 thread API that imitates

@@ -396,7 +396,7 @@ void WineXdndProxy::run_xdnd_loop() {
 
         std::this_thread::sleep_for(1ms);
 
-        std::unique_ptr<xcb_generic_event_t> generic_event;
+        xcb_unique_ptr<xcb_generic_event_t> generic_event;
         while (generic_event.reset(xcb_poll_for_event(x11_connection_.get())),
                generic_event != nullptr) {
             const uint8_t event_type =
@@ -439,7 +439,7 @@ void WineXdndProxy::run_xdnd_loop() {
         // child window may not support XDND so we need to check that
         // separately, as we still need to keep track of the pointer
         // coordinates.
-        const std::unique_ptr<xcb_query_pointer_reply_t> xdnd_window_query =
+        const xcb_unique_ptr<xcb_query_pointer_reply_t> xdnd_window_query =
             query_xdnd_aware_window_at_pointer(root_window_);
         if (!xdnd_window_query) {
             continue;
@@ -553,7 +553,7 @@ void WineXdndProxy::run_xdnd_loop() {
 
         std::this_thread::sleep_for(1ms);
 
-        std::unique_ptr<xcb_generic_event_t> generic_event;
+        xcb_unique_ptr<xcb_generic_event_t> generic_event;
         while (generic_event.reset(xcb_poll_for_event(x11_connection_.get())),
                generic_event != nullptr) {
             const uint8_t event_type =
@@ -614,12 +614,12 @@ void WineXdndProxy::run_xdnd_loop() {
 
 #pragma GCC diagnostic pop
 
-std::unique_ptr<xcb_query_pointer_reply_t>
+xcb_unique_ptr<xcb_query_pointer_reply_t>
 WineXdndProxy::query_xdnd_aware_window_at_pointer(
     xcb_window_t window) const noexcept {
     xcb_generic_error_t* error = nullptr;
     xcb_query_pointer_cookie_t query_pointer_cookie;
-    std::unique_ptr<xcb_query_pointer_reply_t> query_pointer_reply = nullptr;
+    xcb_unique_ptr<xcb_query_pointer_reply_t> query_pointer_reply = nullptr;
     while (true) {
         query_pointer_cookie = xcb_query_pointer(x11_connection_.get(), window);
         query_pointer_reply.reset(xcb_query_pointer_reply(
@@ -651,7 +651,7 @@ std::optional<uint8_t> WineXdndProxy::is_xdnd_aware(
     const xcb_get_property_cookie_t property_cookie =
         xcb_get_property(x11_connection_.get(), false, window,
                          xcb_xdnd_aware_property_, XCB_ATOM_ATOM, 0, 1);
-    const std::unique_ptr<xcb_get_property_reply_t> property_reply(
+    const xcb_unique_ptr<xcb_get_property_reply_t> property_reply(
         xcb_get_property_reply(x11_connection_.get(), property_cookie, &error));
     if (error) {
         free(error);
@@ -674,7 +674,7 @@ std::optional<xcb_window_t> WineXdndProxy::get_xdnd_proxy(
     const xcb_get_property_cookie_t property_cookie =
         xcb_get_property(x11_connection_.get(), false, window,
                          xcb_xdnd_proxy_property_, XCB_ATOM_WINDOW, 0, 1);
-    const std::unique_ptr<xcb_get_property_reply_t> property_reply(
+    const xcb_unique_ptr<xcb_get_property_reply_t> property_reply(
         xcb_get_property_reply(x11_connection_.get(), property_cookie, &error));
     if (error) {
         free(error);
@@ -961,7 +961,7 @@ std::optional<xcb_keycode_t> find_escape_keycode(
         xcb_get_keyboard_mapping(
             &x11_connection, x11_setup->min_keycode,
             x11_setup->max_keycode - x11_setup->min_keycode + 1);
-    std::unique_ptr<xcb_get_keyboard_mapping_reply_t> get_keyboard_reply(
+    xcb_unique_ptr<xcb_get_keyboard_mapping_reply_t> get_keyboard_reply(
         xcb_get_keyboard_mapping_reply(&x11_connection, get_keyboard_cookie,
                                        &error));
     if (error) {

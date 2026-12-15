@@ -181,7 +181,7 @@ class WineXdndProxy {
      *
      * This will return a null pointer if an X11 error was thrown.
      */
-    std::unique_ptr<xcb_query_pointer_reply_t>
+    xcb_unique_ptr<xcb_query_pointer_reply_t>
     query_xdnd_aware_window_at_pointer(xcb_window_t window) const noexcept;
 
     /**
