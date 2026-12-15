@@ -112,7 +112,7 @@ fn parse_pe32_exports_only<P: AsRef<Path>>(binary: P) -> Result<Pe32Info> {
         num_sections * 40,
     )?;
     let rva_to_offset = |rva: u32| -> Result<u64> {
-        for section in sections.chunks_exact(40) {
+        for section in sections.as_chunks::<40>().0 {
             let virtual_size = u32::from_le_bytes(section[8..12].try_into()?);
             let virtual_address = u32::from_le_bytes(section[12..16].try_into()?);
             let raw_size = u32::from_le_bytes(section[16..20].try_into()?);
