@@ -25,6 +25,8 @@
 #include <pluginterfaces/base/funknown.h>
 #include <pluginterfaces/vst/vsttypes.h>
 
+#include "../common.h"
+
 // Yet Another layer of includes, but these are some VST3-specific typedefs that
 // we'll need for all of our interfaces
 
@@ -38,11 +40,9 @@ using Steinberg::TBool, Steinberg::char16, Steinberg::int8, Steinberg::int16,
 constexpr size_t max_num_speakers = 16384;
 
 /**
- * The maximum size for an `IBStream` we can serialize. Allows for up to 50 MB
- * of preset data. Hopefully no plugin will come anywhere near this limit, but
- * it will add up when plugins start to include audio samples in their presets.
+ * The maximum size for an `IBStream` we can serialize, see `max_blob_size`.
  */
-constexpr size_t max_vector_stream_size = 50 << 20;
+constexpr size_t max_vector_stream_size = max_blob_size;
 
 /**
  * Format a FUID as a simple hexadecimal four-tuple.

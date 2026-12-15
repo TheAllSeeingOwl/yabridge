@@ -45,6 +45,13 @@ Stream::Stream(const clap_istream_t& original) {
         }
 
         stream_length += num_bytes_read;
+
+        // A stream we cannot send is passed on as an empty one, which the
+        // plugin can reject, instead of as a truncated one
+        if (stream_length > max_blob_size) {
+            stream_length = 0;
+            break;
+        }
     }
 
     // Trim the excess reserved space
@@ -86,8 +93,14 @@ int64_t CLAP_ABI Stream::ostream_write(const struct clap_ostream* stream,
     assert(stream && stream->ctx && buffer);
     auto self = static_cast<Stream*>(stream->ctx);
 
-    // We can just read everything at the same time
+    // We can just read everything at the same time. A write that would make
+    // the stream too large to be sent fails, so the plugin's save fails
+    // instead of the process.
     const size_t start_pos = self->buffer_.size();
+    if (size > max_blob_size - start_pos) {
+        return -1;
+    }
+
     self->buffer_.resize(start_pos + size);
     std::copy_n(static_cast<const uint8_t*>(buffer), size,
                 self->buffer_.data() + start_pos);

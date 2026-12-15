@@ -47,7 +47,10 @@ YaBStream::YaBStream(Steinberg::IBStream* stream) {
         stream->tell(&size);
         size -= old_position;
 
-        if (size > 0) {
+        // A stream that is too large to be sent is passed on as an empty one,
+        // which the plugin can reject, instead of as a truncated one
+        if (size > 0 &&
+            static_cast<uint64_t>(size) <= max_vector_stream_size) {
             int32 num_bytes_read = 0;
             buffer_.resize(size);
             stream->seek(old_position,
@@ -189,6 +192,13 @@ tresult PLUGIN_API YaBStream::write(void* buffer,
         return Steinberg::kInvalidArgument;
     }
 
+    // A write that would make the stream too large to be sent fails, so the
+    // plugin's `getState()` fails instead of the process
+    if (seek_position_ + numBytes >
+        static_cast<int64_t>(max_vector_stream_size)) {
+        return Steinberg::kResultFalse;
+    }
+
     if (seek_position_ + numBytes > static_cast<int64_t>(buffer_.size())) {
         buffer_.resize(seek_position_ + numBytes);
     }
@@ -245,7 +255,7 @@ tresult PLUGIN_API YaBStream::getStreamSize(int64& size) {
 }
 
 tresult PLUGIN_API YaBStream::setStreamSize(int64 size) {
-    if (size < 0) {
+    if (size < 0 || static_cast<uint64_t>(size) > max_vector_stream_size) {
         return Steinberg::kInvalidArgument;
     }
 

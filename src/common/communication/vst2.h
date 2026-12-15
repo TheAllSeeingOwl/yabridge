@@ -524,7 +524,8 @@ Vst2EventResult passthrough_event(AEffect* plugin,
 
     // The other arguments are simple value types that we can pass to the plugin
     // directly
-    const intptr_t return_value =
+    // This is only modified when a chunk turns out to be unusable, see below
+    intptr_t return_value =
         callback(plugin, event.opcode, event.index, value, data, event.option);
 
     // For some payload types we need to write back a value to the data pointer
@@ -550,6 +551,15 @@ Vst2EventResult passthrough_event(AEffect* plugin,
             // value from the event determines how much data the plugin has
             // written
             const uint8_t* chunk_data = *static_cast<uint8_t**>(data);
+
+            // A chunk we cannot send is reported to the host as a failed
+            // `effGetChunk()`. Sending it anyway would take the process down.
+            if (!chunk_data || return_value <= 0 ||
+                static_cast<size_t>(return_value) > binary_buffer_size) {
+                return_value = 0;
+                return ChunkData{};
+            }
+
             return ChunkData{
                 std::vector<uint8_t>(chunk_data, chunk_data + return_value)};
         },

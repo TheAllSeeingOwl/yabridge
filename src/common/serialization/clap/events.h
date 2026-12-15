@@ -152,7 +152,7 @@ struct MidiSysex {
         s.object(event.header);
         s.value2b(event.port_index);
 
-        s.text1b(buffer, 1 << 16);
+        s.text1b(buffer, max_sysex_size);
 
         // NOTE: These will need to be set when retrieving the event using
         //       `clap_input_events::get()`. We could set the pointer here, but

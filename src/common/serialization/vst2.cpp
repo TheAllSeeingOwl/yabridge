@@ -51,8 +51,11 @@ DynamicVstEvents::DynamicVstEvents(const VstEvents& c_events)
         if (sysex_event->type == kVstSysExType) {
             // The length of the SysEx data is in `dumpBytes`. `byteSize` is the
             // size of the event struct itself, like for every other event.
+            // Data that is too large to be sent is dropped, see
+            // `max_sysex_size`.
             const bool has_data =
-                sysex_event->sysexDump && sysex_event->dumpBytes > 0;
+                sysex_event->sysexDump && sysex_event->dumpBytes > 0 &&
+                static_cast<size_t>(sysex_event->dumpBytes) <= max_sysex_size;
             sysex_data_.emplace_back(
                 i, has_data ? std::string(sysex_event->sysexDump,
                                           static_cast<size_t>(

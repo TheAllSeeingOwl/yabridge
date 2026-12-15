@@ -58,7 +58,7 @@ struct YaDataEvent {
     template <typename S>
     void serialize(S& s) {
         s.value4b(type);
-        s.text1b(buffer, 1 << 16);
+        s.text1b(buffer, max_sysex_size);
     }
 };
 

@@ -77,6 +77,13 @@ std::optional<Event> Event::parse(const clap_event_header_t& generic_event) {
                         generic_event);
 
                 assert(event.buffer);
+
+                // Data that is too large to be sent is dropped, see
+                // `max_sysex_size`
+                if (event.size > max_sysex_size) {
+                    break;
+                }
+
                 payload = payload::MidiSysex{
                     .event =
                         clap_event_midi_sysex_t{

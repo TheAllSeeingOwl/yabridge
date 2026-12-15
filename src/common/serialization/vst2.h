@@ -58,11 +58,10 @@ constexpr size_t max_midi_events = max_buffer_size;
 [[maybe_unused]] constexpr size_t max_string_length = 64;
 
 /**
- * The maximum size for the buffer we're receiving chunks in. Allows for up to
- * 50 MB chunks. Hopefully no plugin will come anywhere near this limit, but it
- * will add up when plugins start to audio include samples in their presets.
+ * The maximum size for the buffer we're receiving chunks in, see
+ * `max_blob_size`.
  */
-constexpr size_t binary_buffer_size = 50 << 20;
+constexpr size_t binary_buffer_size = max_blob_size;
 
 /**
  * Update an `AEffect` object, copying values from `updated_plugin` to `plugin`.
@@ -146,7 +145,7 @@ class alignas(16) DynamicVstEvents {
         s.container(sysex_data_, max_midi_events,
                     [](S& s, std::pair<native_size_t, std::string>& pair) {
                         s.value8b(pair.first);
-                        s.text1b(pair.second, max_buffer_size);
+                        s.text1b(pair.second, max_sysex_size);
                     });
     }
 

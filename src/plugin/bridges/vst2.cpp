@@ -557,6 +557,20 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
         return 0;
     }
 
+    // A chunk that is too large to be sent would take the host down in the
+    // serializer, so it gets refused here instead
+    if (opcode == effSetChunk &&
+        (value < 0 || static_cast<size_t>(value) > binary_buffer_size))
+        [[unlikely]] {
+        logger_.log_event(true, opcode, index, value, nullptr, option,
+                          std::nullopt);
+        logger_.log(
+            "   Warning: The host passed a chunk that is too large to be "
+            "bridged, ignoring the event.");
+        logger_.log_event_response(true, opcode, 0, nullptr, std::nullopt);
+        return 0;
+    }
+
     // Once the Wine plugin host has died there's nobody left to answer, so
     // everything except for `effClose` gets a `0`. `effEditGetRect` should
     // still point to a rectangle in case the host doesn't check the result.

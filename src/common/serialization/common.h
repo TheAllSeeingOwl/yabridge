@@ -36,6 +36,23 @@ using native_size_t = uint64_t;
 using native_intptr_t = int64_t;
 
 /**
+ * The limit for plugin state and other binary blobs we send over a socket.
+ * This is the largest container size bitsery can encode, see `writeSize()` in
+ * `bitsery/details/adapter_common.h`. A lower limit protects nothing, since
+ * the receiving side does not check it. All it does is make bitsery fail an
+ * assertion when a plugin's state is larger than that, and that takes the
+ * whole process down. The places where a blob comes in check against this
+ * limit and report an error instead.
+ */
+constexpr size_t max_blob_size = 0x3fffffff;
+
+/**
+ * The limit for the data of a single SysEx event, for the same reason as
+ * `max_blob_size`. Larger events are dropped where they come in.
+ */
+constexpr size_t max_sysex_size = 1 << 24;
+
+/**
  * Whether a request's default-constructed response can safely be sent when
  * handling the request threw an exception. Most responses are simple value
  * types, but some responses contain pointers or references into other objects

@@ -21,7 +21,11 @@
 YaDataEvent::YaDataEvent() noexcept {}
 
 YaDataEvent::YaDataEvent(const Steinberg::Vst::DataEvent& event) noexcept
-    : type(event.type), buffer(event.bytes, event.bytes + event.size) {}
+    : type(event.type),
+      // Data that is too large to be sent is dropped, see `max_sysex_size`
+      buffer(event.bytes && event.size <= max_sysex_size
+                 ? std::string(event.bytes, event.bytes + event.size)
+                 : std::string()) {}
 
 Steinberg::Vst::DataEvent YaDataEvent::get() const noexcept {
     static_assert(sizeof(decltype(buffer)::value_type) == sizeof(uint8));
