@@ -373,6 +373,16 @@ class MainContext {
      */
     template <std::invocable F, invocable_returning<bool> P>
     void async_handle_events(F handler, P predicate) {
+        // Input should not have to wait for the next tick of the timer below.
+        // This also runs `handler` as soon as X11 input arrives.
+        if (!x11_input_wakeup_started_) {
+            start_x11_input_wakeup([handler, predicate]() mutable {
+                if (predicate()) {
+                    handler();
+                }
+            });
+        }
+
         // Try to keep a steady framerate, but add in delays to let other events
         // get handled if the GUI message handling somehow takes very long.
         events_timer_.expires_at(
@@ -473,4 +483,36 @@ class MainContext {
      * died.
      */
     Win32Thread watchdog_handler_;
+
+    /**
+     * Start `run_x11_input_wakeup()` on its own thread, once. `callback` is
+     * what `async_handle_events()` runs on every tick.
+     */
+    void start_x11_input_wakeup(fu2::unique_function<void()> callback);
+
+    /**
+     * The event loop above only looks at Win32 messages on every tick of
+     * `events_timer_`, 60 times a second by default, so mouse and keyboard input
+     * reached the plugin 8 ms late on average and up to one tick late. This
+     * watches the process's X11 connections, which is where Wine receives that
+     * input, and posts `x11_input_callback_` to this context as soon as one of
+     * them has data. It uses its own epoll set and only edge triggered
+     * notifications, so it never reads from or takes ownership of Wine's
+     * connections, and data that another thread reads cannot make it spin.
+     * New connections are picked up once a second.
+     */
+    void run_x11_input_wakeup() noexcept;
+
+    bool x11_input_wakeup_started_ = false;
+    fu2::unique_function<void()> x11_input_callback_;
+    /**
+     * Set while a wakeup is posted but has not run yet, so a burst of input
+     * does not queue up a burst of identical handlers.
+     */
+    std::atomic_bool x11_input_wakeup_pending_ = false;
+    /**
+     * An eventfd that tells `run_x11_input_wakeup()` to stop.
+     */
+    int x11_input_wakeup_stop_fd_ = -1;
+    Win32Thread x11_input_wakeup_thread_;
 };

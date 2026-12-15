@@ -16,7 +16,19 @@
 
 #include "utils.h"
 
+#include <dirent.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <iostream>
+#include <string_view>
+#include <unordered_map>
 #include <stdexcept>
 
 #include "bridges/common.h"
@@ -113,6 +125,16 @@ MainContext::MainContext()
 }
 
 MainContext::~MainContext() {
+    // The thread is waited for when its handle is destroyed, which has to
+    // happen before the descriptor it waits on is closed
+    if (x11_input_wakeup_stop_fd_ >= 0) {
+        const uint64_t value = 1;
+        [[maybe_unused]] const ssize_t written =
+            write(x11_input_wakeup_stop_fd_, &value, sizeof(value));
+        { Win32Thread thread = std::move(x11_input_wakeup_thread_); }
+        close(x11_input_wakeup_stop_fd_);
+    }
+
     MSG message;
     while (PeekMessage(&message, task_window_, WM_APP, WM_APP, PM_REMOVE)) {
         delete reinterpret_cast<fu2::unique_function<void()>*>(message.lParam);
@@ -196,7 +218,142 @@ void MainContext::run() {
     watchdog_context_.stop();
 }
 
+
+/**
+ * Whether a file descriptor is a connection to an X11 server. Abstract socket
+ * names start with a null byte, so this searches the whole address.
+ */
+static bool is_x11_connection(int fd) noexcept {
+    sockaddr_un address{};
+    socklen_t length = sizeof(address);
+    if (getpeername(fd, reinterpret_cast<sockaddr*>(&address), &length) != 0 ||
+        address.sun_family != AF_UNIX ||
+        length <= offsetof(sockaddr_un, sun_path)) {
+        return false;
+    }
+
+    const std::string_view path(
+        address.sun_path,
+        std::min(static_cast<size_t>(length) - offsetof(sockaddr_un, sun_path),
+                 sizeof(address.sun_path)));
+    return path.find(".X11-unix/X") != std::string_view::npos;
+}
+
+void MainContext::start_x11_input_wakeup(
+    fu2::unique_function<void()> callback) {
+    x11_input_wakeup_started_ = true;
+
+    x11_input_wakeup_stop_fd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (x11_input_wakeup_stop_fd_ < 0) {
+        return;
+    }
+
+    x11_input_callback_ = std::move(callback);
+    x11_input_wakeup_thread_ = Win32Thread([this]() { run_x11_input_wakeup(); });
+}
+
+void MainContext::run_x11_input_wakeup() noexcept {
+    pthread_setname_np(pthread_self(), "x11-wakeup");
+
+    const int epoll_fd = epoll_create1(EPOLL_CLOEXEC);
+    if (epoll_fd < 0) {
+        return;
+    }
+
+    epoll_event stop_event{};
+    stop_event.events = EPOLLIN;
+    stop_event.data.fd = x11_input_wakeup_stop_fd_;
+    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, x11_input_wakeup_stop_fd_, &stop_event);
+
+    // The descriptors being watched, with the inode of their socket so a
+    // descriptor number that Wine closed and reused is noticed
+    std::unordered_map<int, ino_t> watched;
+    const auto rescan = [&]() {
+        for (auto it = watched.begin(); it != watched.end();) {
+            struct stat info {};
+            if (fstat(it->first, &info) != 0 || info.st_ino != it->second) {
+                // A closed descriptor already left the epoll set, so this may
+                // fail, which is fine
+                epoll_ctl(epoll_fd, EPOLL_CTL_DEL, it->first, nullptr);
+                it = watched.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        DIR* fds = opendir("/proc/self/fd");
+        if (!fds) {
+            return;
+        }
+        while (const dirent* entry = readdir(fds)) {
+            const int fd = atoi(entry->d_name);
+            if (entry->d_name[0] == '.' || fd == epoll_fd ||
+                fd == x11_input_wakeup_stop_fd_ || fd == dirfd(fds) ||
+                watched.contains(fd)) {
+                continue;
+            }
+
+            struct stat info {};
+            if (fstat(fd, &info) != 0 || !S_ISSOCK(info.st_mode) ||
+                !is_x11_connection(fd)) {
+                continue;
+            }
+
+            epoll_event event{};
+            event.events = EPOLLIN | EPOLLET;
+            event.data.fd = fd;
+            if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &event) == 0) {
+                watched.emplace(fd, info.st_ino);
+            }
+        }
+        closedir(fds);
+    };
+
+    rescan();
+    auto last_rescan = std::chrono::steady_clock::now();
+    std::array<epoll_event, 16> events{};
+    while (true) {
+        const int num_events = epoll_wait(epoll_fd, events.data(),
+                                          static_cast<int>(events.size()), 1000);
+        bool stop = false;
+        bool input = false;
+        for (int i = 0; i < num_events; i++) {
+            if (events[i].data.fd == x11_input_wakeup_stop_fd_) {
+                stop = true;
+            } else {
+                input = true;
+            }
+        }
+        if (stop) {
+            break;
+        }
+
+        if (input && !x11_input_wakeup_pending_.exchange(true)) {
+            try {
+                asio::post(context_, [this]() {
+                    x11_input_wakeup_pending_ = false;
+                    x11_input_callback_();
+                });
+            } catch (const std::exception&) {
+                x11_input_wakeup_pending_ = false;
+            }
+        }
+
+        if (std::chrono::steady_clock::now() - last_rescan >= 1s) {
+            rescan();
+            last_rescan = std::chrono::steady_clock::now();
+        }
+    }
+
+    close(epoll_fd);
+}
 void MainContext::stop() noexcept {
+    if (x11_input_wakeup_stop_fd_ >= 0) {
+        const uint64_t value = 1;
+        [[maybe_unused]] const ssize_t written =
+            write(x11_input_wakeup_stop_fd_, &value, sizeof(value));
+    }
+
     context_.stop();
 }
 
