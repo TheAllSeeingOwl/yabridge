@@ -649,7 +649,7 @@ Vst3PluginProxyImpl::notify(Steinberg::Vst::IMessage* message) {
     //       the connection proxy since this creates some difficult situations
     //       when plugins start calling `IConnectionPoint::notify()` from the
     //       GUI thread
-    if (message &&
+    if (message && message->getMessageID() &&
         strcmp(message->getMessageID(), other_instance_message_id) == 0) {
         Steinberg::IPtr<Steinberg::Vst::IAttributeList> attributes =
             message->getAttributes();

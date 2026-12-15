@@ -887,7 +887,8 @@ void Vst3Bridge::run() {
                                             ->check_size_mismatch()) {
                                     // Resize the plugin view to propagate the
                                     // target size everywhere.
-                                    if (instance.plug_view_instance) {
+                                    if (instance.plug_view_instance &&
+                                        instance.plug_frame_proxy) {
                                         Steinberg::ViewRect rect{
                                             0, 0,
                                             (expected->width),
