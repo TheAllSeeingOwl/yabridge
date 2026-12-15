@@ -143,14 +143,42 @@ std::string PluginInfo::wine_version() const {
         result);
 }
 
+/**
+ * Find the file a path refers to when its extension may be written in another
+ * case, like a `Plugin.DLL` next to our `Plugin.so`. The directory is only
+ * searched when the path as given does not exist.
+ *
+ * @return The path of the file that was found, or the path as given when
+ *   nothing matches.
+ */
+static fs::path with_extension_as_on_disk(const fs::path& path) {
+    std::error_code error;
+    if (fs::exists(path, error)) {
+        return path;
+    }
+
+    const std::string stem = path.stem().string();
+    const std::string extension = path.extension().string();
+    for (fs::directory_iterator entry(path.parent_path(), error);
+         !error && entry != fs::directory_iterator(); entry.increment(error)) {
+        const fs::path candidate = entry->path();
+        if (candidate.stem().string() == stem &&
+            equals_case_insensitive(candidate.extension().string(),
+                                    extension)) {
+            return candidate;
+        }
+    }
+
+    return path;
+}
+
 fs::path find_plugin_library(const fs::path& this_plugin_path,
                              PluginType plugin_type,
                              bool prefer_32bit_vst3) {
-    // TODO: We only consider lower case extensions, and yabridgectl also
-    //       explicitly ignores upper and mixed case versions. Doing a case
-    //       insensitive version of this would involve checking each entry in
-    //       the directory listing. That's possible, but not something we're
-    //       doing right now.
+    // NOTE: For VST3 and CLAP plugins we only consider lower case extensions,
+    //       and yabridgectl also ignores upper and mixed case versions of
+    //       those. A VST2 plugin's `.dll` extension can be written in any
+    //       case. Old plugins are sometimes shipped as `PLUGIN.DLL`.
     switch (plugin_type) {
         case PluginType::clap: {
             // CLAP uses the same file extension on all platforms, which is kind
@@ -189,6 +217,7 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
         case PluginType::vst2: {
             fs::path plugin_path(this_plugin_path);
             plugin_path.replace_extension(".dll");
+            plugin_path = with_extension_as_on_disk(plugin_path);
             if (fs::exists(plugin_path)) {
                 // Also resolve symlinks here, to support symlinked .dll files
                 return fs::canonical(plugin_path);
@@ -200,6 +229,8 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
             // described in issue #3
             fs::path alternative_plugin_path = fs::canonical(this_plugin_path);
             alternative_plugin_path.replace_extension(".dll");
+            alternative_plugin_path =
+                with_extension_as_on_disk(alternative_plugin_path);
             if (fs::exists(alternative_plugin_path)) {
                 return fs::canonical(alternative_plugin_path);
             }

@@ -526,7 +526,9 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
         }
 
         match path.extension().and_then(|os| os.to_str()) {
-            Some("dll") => {
+            // The extension of a VST2 plugin can be written in any case, and yabridge finds
+            // a `Plugin.DLL` next to its `Plugin.so` as well
+            Some(extension) if extension.eq_ignore_ascii_case("dll") => {
                 let subdirectory = path
                     .parent()
                     .and_then(|p| p.strip_prefix(directory).ok())
