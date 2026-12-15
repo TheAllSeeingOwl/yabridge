@@ -142,22 +142,24 @@ llvm::SmallVector<xcb_window_t, 8> find_ancestor_windows(
  * sadly not as easy as just taking the topmost window from
  * `find_ancestor_windows()`, as the topmost window may not be a 'normal' window
  * that shows up the window manager. For validity we'll simply look for
- * `WM_STATE` being set on the window, similar to how `xprop` and `xwininfo`
- * filter windows, although we won't check for mapped states. In most cases this
- * wouldn't matter, but REAPER (i.e. the whole reason why we need this separate
- * host window) doesn't pass through keyboard input for the window once the
- * mouse leaves the window.
+ * `WM_WINDOW_ROLE` being set on the window. `WM_STATE`, which is what `xprop`
+ * and `xwininfo` filter on, can be set too late while the window is being
+ * initialized. In most cases this wouldn't matter, but REAPER (i.e. the whole
+ * reason why we need this separate host window) doesn't pass through keyboard
+ * input for the window once the mouse leaves the window. Not every host sets
+ * this property, see `find_host_window_from_query_tree()` for the fallback.
  *
  * @param x11_connection The X11 connection to use.
  * @param starting_at The window we want to know the ancestor windows of.
- * @param xcb_wm_state_property The X11 atom corresponding to `WM_STATE`
+ * @param xcb_window_role_property The X11 atom corresponding to
+ *   `WM_WINDOW_ROLE`
  *
  * @return The host's editor window, or a nullopt if we cannot find a valid
  *   window.
  */
 std::optional<xcb_window_t> find_host_window(xcb_connection_t& x11_connection,
                                              xcb_window_t starting_at,
-                                             xcb_atom_t xcb_wm_state_property);
+                                             xcb_atom_t xcb_window_role_property);
 
 /**
  * Uses xcb_query_tree to find out what the parent of the given window is. This
@@ -981,9 +983,11 @@ std::optional<POINT> Editor::get_current_pointer_position() const noexcept {
     // We know the mouse coordinates relative to the root window, and we know
     // the mouse coordinates relative to `wine_window_`, so we can skip a
     // request by calculating Wine window's coordinates ourself.
-    const uint16_t x11_x_pos =
+    // These are signed, the window can be to the left of or above the root
+    // window's origin
+    const int x11_x_pos =
         query_pointer_reply->root_x - query_pointer_reply->win_x;
-    const uint16_t x11_y_pos =
+    const int x11_y_pos =
         query_pointer_reply->root_y - query_pointer_reply->win_y;
 
     // We need to offset the root-relative pointer position with the difference
@@ -1019,6 +1023,14 @@ bool Editor::is_wine_window_active() const {
     const std::unique_ptr<xcb_get_property_reply_t> property_reply(
         xcb_get_property_reply(x11_connection_.get(), property_cookie, &error));
     THROW_X11_ERROR(error);
+
+    // The property can be missing or empty even when the window manager
+    // advertises support for it, for instance when no window is active
+    if (property_reply->type == XCB_NONE ||
+        static_cast<size_t>(xcb_get_property_value_length(
+            property_reply.get())) < sizeof(xcb_window_t)) {
+        return false;
+    }
 
     const xcb_window_t active_window = *static_cast<xcb_window_t*>(
         xcb_get_property_value(property_reply.get()));
@@ -1263,7 +1275,7 @@ std::optional<xcb_window_t> find_host_window(
     xcb_connection_t& x11_connection,
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     xcb_window_t starting_at,
-    xcb_atom_t xcb_wm_state_property) {
+    xcb_atom_t xcb_window_role_property) {
     // See the docstring for why this works the way it does
     const auto ancestors = find_ancestor_windows(x11_connection, starting_at);
     for (auto window = ancestors.rbegin(); window != ancestors.rend();
@@ -1271,7 +1283,7 @@ std::optional<xcb_window_t> find_host_window(
         xcb_generic_error_t* error = nullptr;
         const xcb_get_property_cookie_t property_cookie =
             xcb_get_property(&x11_connection, false, *window,
-                             xcb_wm_state_property, XCB_ATOM_WINDOW, 0, 1);
+                             xcb_window_role_property, XCB_ATOM_WINDOW, 0, 1);
         const std::unique_ptr<xcb_get_property_reply_t> property_reply(
             xcb_get_property_reply(&x11_connection, property_cookie, &error));
         if (error) {

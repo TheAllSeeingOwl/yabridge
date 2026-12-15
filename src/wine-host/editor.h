@@ -126,46 +126,42 @@ class DeferredWin32Window {
 };
 
 /**
- * TODO: This documentation needs to be updated with the recent changes to how
- *       embedding is handled.
- *
  * A wrapper around the win32 windowing API to create and destroy editor
  * windows. We can embed this window into the window provided by the host, and a
  * VST plugin can then later embed itself in the window create here.
  *
- * This was originally implemented using XEmbed. Even though that sounded like
- * the right thing to do, there were a few small issues with Wine's XEmbed
- * implementation. The most important of which is that resizing GUIs sometimes
- * works fine, but often fails to expand the embedded window's client area
- * leaving part of the window inaccessible. There are also some a small number
- * of plugins (such as Serum) that have rendering issues when using XEmbed but
- * otherwise draw fine when running standalone or when just reparenting the
- * window without using XEmbed. If anyone knows how to work around these two
- * issues, please let me know and I'll switch to using XEmbed again.
- *
- * This workaround was inspired by LinVst.
- *
- * As of yabridge 3.0 XEmbed is back as an option, but it's disabled by default
- * because of the issues mentioned above.
- *
- * In yabridge 3.5.0 we added another layer to the embedding structure. This is
- * to prevent the host from directly using the size of `wine_window_`, which has
- * a client area the size of the entire root window so the window can resized
- * and fullscreened at will. Some hosts, like Carla 2.3.1 (this didn't happen in
- * earlier versions), may directly resize their editor window depending on the
- * child window's size even without using XEmbed. To combat this, we need to
- * manually manage a window that sits in between the parent window and wine's
- * window. The embedding structure thus ends up looking like:
+ * The embedding structure looks like this:
  *
  * ```
  * [host_window ->] parent_window -> wrapper_window -> wine_window
  * ```
  *
- * Where `host_window` and `parent_window` may be the same window (which will be
- * the case for most hosts), and `wine_window` is the X11 window backing the
- * window we created using `CreateWindowEx()`. We will need to manually resize
- * `wrapper_window` to match size changes coming from and going to the plugin
- * belonging to `wine_window`.
+ * `parent_window` is the window the host gave us. `host_window` is the
+ * toplevel-ish window it sits in, which is the same window in most hosts.
+ * `wine_window` is the X11 window backing the window we created using
+ * `CreateWindowEx()`, and `wrapper_window` is a window of our own in between.
+ *
+ * Wine treats `wine_window` as a window that is managed by a window manager,
+ * and since Wine 9.22 it relies on that window manager for the window's state
+ * and position. The real window manager never sees the window, because it is
+ * not a toplevel window. So the wrapper window selects `SubstructureRedirect`
+ * and we act as a minimal ICCCM window manager for this one window:
+ *
+ * - On a `MapRequest` we map the window and set `WM_STATE` to normal, and when
+ *   the window gets unmapped we set `WM_STATE` to withdrawn.
+ * - On a `ConfigureRequest` we apply the requested size, but keep the window at
+ *   the wrapper's origin.
+ * - We tell Wine where its window is on the screen with synthetic
+ *   `ConfigureNotify` events, when it gets mapped and whenever the host's
+ *   windows move. Wine maps mouse input using that position. See
+ *   `send_wine_window_position()`.
+ *
+ * The wrapper window also keeps the host from using the size of `wine_window`
+ * directly. We resize it ourselves to match size changes coming from and going
+ * to the plugin.
+ *
+ * Earlier versions used XEmbed, and later plain reparenting with the Wine
+ * window covering the whole screen. Both are gone.
  */
 class Editor {
    public:
