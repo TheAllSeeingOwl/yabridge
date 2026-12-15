@@ -1204,7 +1204,13 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                         proxy->audio_reader_host_refs_.emplace(reader_id, reader);
                     }
                     AudioShmBuffer::Config cfg{};
-                    cfg.name = "yabridge-ara-" + std::to_string(reader_id);
+                    // The name has to be unique on the whole system. Reader IDs
+                    // start at 1 for every document controller, so on their
+                    // own two ARA plugins, or two hosts, would map the same
+                    // memory and read each other's audio.
+                    cfg.name = sockets_.base_dir_.filename().string() +
+                               "-ara-" + std::to_string(request.ara_dc_id) +
+                               "-" + std::to_string(reader_id);
                     cfg.size = static_cast<uint32_t>(channel_count) * max_block;
                     std::vector<uint32_t> offsets(
                         static_cast<size_t>(channel_count));
