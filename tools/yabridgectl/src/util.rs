@@ -27,7 +27,8 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs as unix_fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::config::{self, Config, KnownConfig, YABRIDGE_HOST_32_EXE_NAME, YABRIDGE_HOST_EXE_NAME};
 use crate::files::{LibArchitecture, NativeFile};
@@ -247,6 +248,31 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+/// Run a command and wait for it to exit, for at most `timeout`. If it takes longer then the process
+/// is killed and `None` is returned.
+fn status_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> std::io::Result<Option<ExitStatus>> {
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+
+        if Instant::now() >= deadline {
+            // The process may have exited in the meantime, in which case these fail harmlessly
+            let _ = child.kill();
+            let _ = child.wait();
+
+            return Ok(None);
+        }
+
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Verify that `yabridge-host.exe` can be found when yabridge is run in a host launched from the
 /// GUI. We do this by launching a login shell, appending `~/.local/share/yabridge` to the login
 /// shell's search path since that's what yabridge also does, and then making the the file can be
@@ -259,6 +285,9 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 /// it's probably not really needed anymore, but it could still be useful in some edge case
 /// scenarios.
 pub fn verify_path_setup() -> Result<bool> {
+    /// How long the login shell gets to start up and look for the host binary.
+    const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
+
     // First we'll check `~/.local/share/yabridge`, since that's a special location where yabridge
     // will always search
     let xdg_data_yabridge = config::yabridge_directories().map(|dirs| dirs.get_data_home());
@@ -345,7 +374,31 @@ pub fn verify_path_setup() -> Result<bool> {
                 .env_clear()
                 .env("HOME", env::var("HOME").unwrap_or_default());
 
-            match command.stdout(Stdio::null()).stderr(Stdio::null()).status() {
+            // The shell runs its startup files for this. Those must not be able to wait for input
+            // on our terminal, and if they hang then this check is skipped.
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let status = match status_with_timeout(command, LOGIN_SHELL_TIMEOUT) {
+                Ok(Some(status)) => Ok(status),
+                Ok(None) => {
+                    eprintln!(
+                        "\n{}",
+                        wrap(&format!(
+                            "WARNING: Your login shell '{}' did not finish within {} seconds, \
+                             skipping the PATH environment variable check.",
+                            shell.bright_white(),
+                            LOGIN_SHELL_TIMEOUT.as_secs(),
+                        ))
+                    );
+
+                    return Ok(true);
+                }
+                Err(err) => Err(err),
+            };
+
+            match status {
                 Ok(status) if status.success() => Ok(true),
                 Ok(_) => {
                     eprintln!(

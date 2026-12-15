@@ -322,7 +322,7 @@ fn parse_path_from_set(candidates: HashSet<PathBuf>) -> impl TypedValueParser<Va
         } else {
             // This absolute absolute_path is also needed for the `utils::normalize_path()` below
             std::env::current_dir()
-                .expect("Couldn't get current directory")
+                .map_err(|err| format!("Could not get the current directory: {err}"))?
                 .join(path)
         };
 
@@ -340,7 +340,7 @@ fn parse_path_from_set(candidates: HashSet<PathBuf>) -> impl TypedValueParser<Va
         // Is there a nicer way to strip trailing slashes with the standard library?
         let normalized_path_str = normalized_path
             .to_str()
-            .expect("Input path contains invalid characters");
+            .ok_or_else(|| String::from("Path contains invalid characters."))?;
         let normalized_path_without_slash = if normalized_path_str.ends_with('/') {
             Path::new(normalized_path_str.trim_end_matches('/'))
         } else {
