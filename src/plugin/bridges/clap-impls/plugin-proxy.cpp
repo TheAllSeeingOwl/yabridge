@@ -980,16 +980,23 @@ bool CLAP_ABI clap_plugin_proxy::ext_voice_info_get(const clap_plugin_t* plugin,
 }
 
 void clap_plugin_proxy::maybe_query_parameter_info() {
-    std::lock_guard lock(param_info_cache_mutex_);
-
     // We'll assume that the plugin has at least one parameter. If it does not
     // have any parameters then everything will work as expected, except that
     // the parameter count is not cached.
-    if (param_info_cache_.empty()) {
-        const clap::ext::params::plugin::GetInfosResponse response =
-            bridge_.send_main_thread_message(
-                clap::ext::params::plugin::GetInfos{.instance_id =
-                                                        instance_id()});
-        param_info_cache_ = std::move(response.infos);
+    {
+        std::lock_guard lock(param_info_cache_mutex_);
+        if (!param_info_cache_.empty()) {
+            return;
+        }
     }
+
+    // The mutex is not held while we wait for the Wine plugin host. The plugin
+    // may ask the host to rescan its parameters while it answers this, and
+    // handling that clears this same cache from another thread.
+    clap::ext::params::plugin::GetInfosResponse response =
+        bridge_.send_main_thread_message(
+            clap::ext::params::plugin::GetInfos{.instance_id = instance_id()});
+
+    std::lock_guard lock(param_info_cache_mutex_);
+    param_info_cache_ = std::move(response.infos);
 }

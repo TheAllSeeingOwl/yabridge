@@ -1439,16 +1439,24 @@ tresult PLUGIN_API Vst3PluginProxyImpl::getXmlRepresentationStream(
 }
 
 void Vst3PluginProxyImpl::maybe_query_parameter_info() {
-    std::lock_guard lock(function_result_cache_mutex_);
-
     // We'll assume that the plugin has at least one parameter. If it does not
     // have any parameters then everything will work as expected, except that
     // the parameter count is not cached.
-    if (function_result_cache_.parameter_info.empty()) {
-        const GetParameterInfosResponse response = bridge_.send_message(
-            YaEditController::GetParameterInfos{.instance_id = instance_id()});
-        function_result_cache_.parameter_info = std::move(response.infos);
+    {
+        std::lock_guard lock(function_result_cache_mutex_);
+        if (!function_result_cache_.parameter_info.empty()) {
+            return;
+        }
     }
+
+    // The mutex is not held while we wait for the Wine plugin host. The plugin
+    // may ask the host to restart the component while it answers this, and
+    // handling that clears this same cache from another thread.
+    GetParameterInfosResponse response = bridge_.send_message(
+        YaEditController::GetParameterInfos{.instance_id = instance_id()});
+
+    std::lock_guard lock(function_result_cache_mutex_);
+    function_result_cache_.parameter_info = std::move(response.infos);
 }
 
 void Vst3PluginProxyImpl::clear_bus_cache() noexcept {
