@@ -48,6 +48,12 @@ host_name_32bit = 'yabridge-host-32'
 compiler_options = [
   '-fvisibility=hidden',
   '-fvisibility-inlines-hidden',
+  # Asio gives everything it declares default visibility, which overrides the
+  # two options above. Our plugin libraries then export Asio's functions and
+  # its process-wide unique statics, and a host or another plugin that carries
+  # its own copy of Asio ends up sharing them with us. With a different Asio
+  # version on the other end that crashes.
+  '-DASIO_DISABLE_VISIBILITY',
   # We use an intrinsic to force flush-to-zero. SSE2 is always enabled in x86_64
   # CPUs, but when we're compiling the 32-bit bitbridge we need to manually add
   # this flag.
