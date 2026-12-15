@@ -151,8 +151,8 @@ wine_version = run_command(
   'sh', '-c', '''wine --version | grep --only-matching -E '[0-9]+\.[0-9]+(-?rc[0-9]+)?' | head -n1''',
   check : false
 )
-if wine_version.returncode() == 0
-  wine_version = wine_version.stdout()
+if wine_version.returncode() == 0 and wine_version.stdout().strip() != ''
+  wine_version = wine_version.stdout().strip()
   message('Targetting Wine @0@'.format(wine_version))
 
   # Wine versions below 5.7 will segfault in `CoCreateGuid` which gets called
