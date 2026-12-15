@@ -282,9 +282,6 @@ Editor::Editor(MainContext& main_context,
       x11_connection_(xcb_connect(nullptr, nullptr), xcb_disconnect),
       dnd_proxy_handle_(WineXdndProxy::get_handle()),
       wrapper_window_size_(initial_size.value_or(Size(128, 128))),
-      host_window_config_({}),
-      parent_window_config_({}),
-      parent_window_config_abs_(false),
       xcb_wm_state_property_(
           get_atom_by_name(*x11_connection_, icccm_wm_state_property_name)),
       xcb_wm_window_role_property_(
@@ -484,6 +481,37 @@ std::array<int16_t, 2> Editor::get_parent_window_offset() {
     return {coord_reply->dst_x, coord_reply->dst_y};
 }
 
+void Editor::send_wine_window_position() noexcept {
+    try {
+        const std::array<int16_t, 2> offset = get_parent_window_offset();
+
+        xcb_configure_notify_event_t translated_event{};
+        translated_event.response_type = XCB_CONFIGURE_NOTIFY;
+        translated_event.event = wine_window_;
+        translated_event.window = wine_window_;
+        translated_event.width = wrapper_window_size_.width;
+        translated_event.height = wrapper_window_size_.height;
+        translated_event.x = offset[0];
+        translated_event.y = offset[1];
+        logger_.log_editor_trace([&]() {
+            return "DEBUG: Translated coords: " +
+                   std::to_string(translated_event.window) + " : " +
+                   std::to_string(translated_event.width) + "x" +
+                   std::to_string(translated_event.height) + "+" +
+                   std::to_string(translated_event.x) + "+" +
+                   std::to_string(translated_event.y);
+        });
+        xcb_send_event(x11_connection_.get(), false, wine_window_,
+                       XCB_EVENT_MASK_STRUCTURE_NOTIFY |
+                           XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+                       reinterpret_cast<char*>(&translated_event));
+        xcb_flush(x11_connection_.get());
+    } catch (const std::exception&) {
+        // The parent window may already be gone, in which case there is no
+        // position to report
+    }
+}
+
 void Editor::handle_x11_events() noexcept {
     // NOTE: Ardour will unmap the window instead of closing the editor. When
     //       the window is unmapped `wine_window_` doesn't exist and any X11
@@ -573,38 +601,6 @@ void Editor::handle_x11_events() noexcept {
                                (is_synthetic_event ? " (synthetic)" : "");
                     });
 
-                    // If the host window is different from the parent window
-                    // then the Wine window is at a non-zero offset from the
-                    // top-left corner. The host window will always receive
-                    // absolute position information in its events, sent from
-                    // the window manager, while the parent window might receive
-                    // position changes relative to the host window when it is a
-                    // child window.
-                    //
-                    // For VST2 plugins in Ardour, there seems to be an
-                    // intermediate wrapper window. However, this window
-                    // receives synthetic (absolute) ConfigureNotify events, so
-                    // in this case we keep track of its position directly.
-                    // If this happens once, we ignore all real ConfigureNotify
-                    // events, as the relative position will not be correct if
-                    // there is another offset window between the parent window
-                    // and the host window (as is the case in Ardour). However,
-                    // we still accept the new dimensions of real
-                    // ConfigureNotify events, as this is necessary for resizing
-                    // to work properly.
-                    if (event->window == host_window_ && is_synthetic_event) {
-                        host_window_config_ = *event;
-                    }
-                    if (event->window == parent_window_) {
-                        if (is_synthetic_event || !parent_window_config_abs_) {
-                            parent_window_config_ = *event;
-                            parent_window_config_abs_ = is_synthetic_event;
-                        } else {
-                            parent_window_config_.width = event->width;
-                            parent_window_config_.height = event->height;
-                        }
-                    }
-
                     // Window managers are expected to send ConfigureNotify to
                     // their managed windows whenever the window is being moved
                     // or resized by the user, so that application don't have to
@@ -612,42 +608,16 @@ void Editor::handle_x11_events() noexcept {
                     // Wine also expects this and ignores position changes on
                     // its window parents, and its window position would get out
                     // of sync without this event.
+                    //
+                    // A real event carries a position relative to the window's
+                    // parent and a synthetic one carries an absolute position,
+                    // and there can be other offset windows between the parent
+                    // window and the host window (as is the case in Ardour and
+                    // REAPER). So these events are only used as a sign that
+                    // something moved, and the position itself is looked up.
                     if (event->window == host_window_ ||
                         event->window == parent_window_) {
-                        xcb_configure_notify_event_t translated_event{};
-                        translated_event.response_type = XCB_CONFIGURE_NOTIFY;
-                        translated_event.event = wine_window_;
-                        translated_event.window = wine_window_;
-                        translated_event.width = parent_window_config_.width;
-                        translated_event.height = parent_window_config_.height;
-                        translated_event.x = parent_window_config_.x;
-                        translated_event.y = parent_window_config_.y;
-                        if (!parent_window_config_abs_ &&
-                            parent_window_ != host_window_) {
-                            translated_event.x += host_window_config_.x;
-                            translated_event.y += host_window_config_.y;
-                        }
-                        if (!is_synthetic_event) {
-                            const std::array<int16_t, 2> offset = get_parent_window_offset();
-                            translated_event.x = offset[0];
-                            translated_event.y = offset[1];
-                        }
-                        logger_.log_editor_trace([&]() {
-                            return "DEBUG: Translated coords: " +
-                                   std::to_string(translated_event.window) +
-                                   " : " +
-                                   std::to_string(translated_event.width) +
-                                   "x" +
-                                   std::to_string(translated_event.height) +
-                                   "+" + std::to_string(translated_event.x) +
-                                   "+" + std::to_string(translated_event.y);
-                        });
-                        xcb_send_event(
-                            x11_connection_.get(), false, wine_window_,
-                            XCB_EVENT_MASK_STRUCTURE_NOTIFY |
-                                XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
-                            reinterpret_cast<char*>(&translated_event));
-                        xcb_flush(x11_connection_.get());
+                        send_wine_window_position();
                     }
                 } break;
                 // We're listening for `ConfigureRequest` events on the wrapper
@@ -673,6 +643,12 @@ void Editor::handle_x11_events() noexcept {
                     xcb_configure_window(x11_connection_.get(), wine_window_,
                                          value_mask, values.data());
                     xcb_flush(x11_connection_.get());
+
+                    // A window manager answers a request that does not change
+                    // the window's geometry with a synthetic `ConfigureNotify`,
+                    // and Wine waits for that answer. Sending one in every case
+                    // is harmless.
+                    send_wine_window_position();
                 } break;
                 // We're listening for `MapRequest` events on the wrapper
                 // window. This is received whenever Wine wants to map its
@@ -698,6 +674,11 @@ void Editor::handle_x11_events() noexcept {
                         wine_window_, xcb_wm_state_property_,
                         xcb_wm_state_property_, 32, 2, values.data());
                     xcb_flush(x11_connection_.get());
+
+                    // Until the host window moves nothing else tells Wine where
+                    // its window is, and it would map mouse input as if the
+                    // window were in the top left corner of the screen
+                    send_wine_window_position();
                 } break;
                 // We want to grab keyboard input focus when the user hovers
                 // over our embedded Wine window AND that window is a child of

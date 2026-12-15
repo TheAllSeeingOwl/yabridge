@@ -334,6 +334,20 @@ class Editor {
     std::array<int16_t, 2> get_parent_window_offset();
 
     /**
+     * Tell Wine where its window is on the screen by sending it a synthetic
+     * `ConfigureNotify` with the window's absolute position and its current
+     * size, like a window manager does for the windows it manages. Since Wine
+     * 9.22, Wine maps mouse input using this position, and it does not learn
+     * it in any other way because its window is a child of our wrapper.
+     *
+     * The position is always looked up from the X server instead of being
+     * derived from the events we receive. That gives the same result for real
+     * and synthetic events, and it stays correct when there are other windows
+     * between `parent_window_` and the host's toplevel window.
+     */
+    void send_wine_window_position() noexcept;
+
+    /**
      * Reparent `child` to `new_parent`. This includes the flush.
      */
     void do_reparent(xcb_window_t child, xcb_window_t new_parent) const;
@@ -359,13 +373,6 @@ class Editor {
      * the wrapper window is already at the correct size.
      */
     Size wrapper_window_size_;
-
-    /**
-     * Last received configurations for the host and parent windows.
-     */
-    xcb_configure_notify_event_t host_window_config_;
-    xcb_configure_notify_event_t parent_window_config_;
-    bool parent_window_config_abs_;
 
     /**
      * The atom corresponding to `WM_STATE`.
