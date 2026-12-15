@@ -6,10 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [6.0.0] - 2026-12-15
 
 ### Breaking changes
 
+- The native plugin libraries and the Wine plugin host now refuse to work
+  together when they come from builds that speak a different protocol version.
+  Before, mixing them silently misread messages. After upgrading, a plugin group
+  host that is still running from the previous version has to exit first, which
+  happens once every host that uses it is closed. Builds with ARA support use a
+  different protocol version than builds without.
 - Yabridgectl now respects the `LXVST_PATH`, `VST_PATH`, and `VST3_PATH`
   environment variables to determine where to place its VST2 and VST3 plugin
   files. If those environment variables are set, then the next `yabridgectl sync`
@@ -18,6 +24,14 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- ARA 2 support for VST3 plugins such as **Melodyne**, **RePitch** and
+  **VocAlign** ([#500](https://github.com/robbert-vdh/yabridge/pull/500)), behind
+  the `ara` build option. This covers the whole document model, content reading
+  in both directions, audio reading through shared memory, archives of any size,
+  and hosts that use ARA 2.3. Model calls are cheap enough for projects with
+  thousands of regions.
+- A Nix flake that builds yabridge and yabridgectl from this repository with ARA
+  enabled, with an overlay for NixOS and home-manager configurations.
 - Added a `YABRIDGE_FALLBACK_RT_PRIORITY` environment variable to change the
   `SCHED_FIFO` priority yabridge's realtime threads are created at before the
   priority the host uses on its own audio threads is known. This still defaults
@@ -28,6 +42,25 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Fixed the mouse pointer being offset in plugin editors until the host window
+  was moved, which happened with recent Wine versions in **REAPER** and other
+  hosts.
+- Fixed SysEx messages being thrown away for CLAP plugins, and cut off or
+  written past the end of the event buffer for VST2 plugins. VST2 MIDI events
+  now reach the plugin on its audio thread together with the audio, as they
+  would on Windows.
+- Saving or loading plugin state larger than 50 MiB no longer takes down the
+  Wine plugin host.
+- Fixed a number of crashes and hangs: audio buffers, bus and channel counts and
+  strings from the host are now checked before they are used, socket errors no
+  longer escape into the host, unloading a plugin can no longer hang the host,
+  and several races between the audio, GUI and socket threads are gone.
+- Fixed drag-and-drop from plugins not ending until some window accepted the
+  drop.
+- Lower latency and CPU use: audio messages no longer wake the plugin's GUI
+  thread, VST2 MIDI no longer costs a round trip of its own, mouse and keyboard
+  input reaches plugins as soon as it arrives instead of on the next 60 Hz tick,
+  and holding a drag costs about a third of the CPU it used to.
 - Fixed a compatibility issue with **Wine 9.22** and above that caused mouse
   clicks in plugin GUIs to not register properly. A massive thanks to
   [@rbernon](https://github.com/rbernon),
@@ -94,6 +127,17 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### yabridgectl
 
+- `yabridgectl sync --prune` no longer deletes `.so` files that are not
+  yabridge's.
+- Plugin files with uppercase extensions or names that are not valid UTF-8 are
+  now handled, and several situations that made yabridgectl panic or hang no
+  longer do.
+- Scanning is about three times faster and uses a sixth of the memory, since
+  only the export table of each plugin is read.
+- When yabridge's libraries are not in the usual places, yabridgectl also looks
+  next to its own executable.
+- The Wine check after a sync now runs in a prefix that holds plugins instead of
+  creating `~/.wine`, and gives up after two minutes instead of waiting forever.
 - Yabridgectl now respects `LXVST_PATH`, `VST_PATH`, and `VST3_PATH` environment
   variables to determine where to place its VST2 and VST3 plugin files
   ([#306](https://github.com/robbert-vdh/yabridge/pull/306)).
@@ -102,6 +146,10 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Packaging notes
 
+- The `reflink` dependency of yabridgectl is now `reflink-copy` from crates.io,
+  so the lock file no longer refers to a git revision.
+- Building with `-Dara=true` needs the ARA SDK, which is a meson subproject like
+  the other dependencies.
 - The `asio` dependency has been updated to version 1.34.2. This fixes a
   compatibility issue with newer versions of `asio`.
 - The `system-asio` build option has been removed since `asio` added
