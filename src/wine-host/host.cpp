@@ -133,7 +133,16 @@ int YABRIDGE_EXPORT
         const PluginType plugin_type = plugin_type_from_string(plugin_type_str);
         const std::string plugin_location(argv[2]);
         const std::string socket_endpoint_path(argv[3]);
-        const pid_t parent_pid = std::stoi(argv[4]);
+        // This comes from our own plugin library, but a number that does not
+        // parse should not end in an uncaught exception either
+        pid_t parent_pid;
+        try {
+            parent_pid = std::stoi(argv[4]);
+        } catch (const std::exception&) {
+            std::cerr << "Invalid parent process ID '" << argv[4] << "'"
+                      << std::endl;
+            return 1;
+        }
 
         std::cerr << "Preparing to load " << plugin_type_to_string(plugin_type)
                   << " plugin at '" << plugin_location << "'" << std::endl;
