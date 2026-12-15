@@ -16,6 +16,11 @@
 
 #include "host-process.h"
 
+#include <poll.h>
+#include <sys/inotify.h>
+#include <unistd.h>
+#include <array>
+
 #include <asio/read_until.hpp>
 
 #include "../common/utils.h"
@@ -206,25 +211,58 @@ GroupHost::GroupHost(asio::io_context& io_context,
         group_host.detach();
 
         group_host_connect_handler_ =
-            std::jthread([this, connect, group_host = std::move(group_host)]() {
+            std::jthread([this, connect, group_socket_path,
+                          group_host = std::move(group_host)]() {
                 set_realtime_priority(true);
                 pthread_setname_np(pthread_self(), "group-connect");
 
                 using namespace std::literals::chrono_literals;
 
                 // We'll first try to connect to the group host we just spawned
-                // TODO: Replace this polling with inotify
+                // The socket appears in its directory once the group host
+                // listens on it. Instead of polling every 20 ms we wait for
+                // that, and still try at least every 20 ms in case the group
+                // host dies first or the file appeared just before it
+                // started listening.
+                const int inotify_fd =
+                    inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+                if (inotify_fd >= 0) {
+                    inotify_add_watch(
+                        inotify_fd,
+                        group_socket_path.parent_path().c_str(),
+                        IN_CREATE | IN_MOVED_TO);
+                }
+                const auto close_inotify = [&]() {
+                    if (inotify_fd >= 0) {
+                        close(inotify_fd);
+                    }
+                };
+
                 while (group_host.running()) {
-                    std::this_thread::sleep_for(20ms);
+                    if (inotify_fd >= 0) {
+                        pollfd poll_fd{
+                            .fd = inotify_fd, .events = POLLIN, .revents = 0};
+                        poll(&poll_fd, 1, 20);
+
+                        std::array<char, 4096> events;
+                        while (read(inotify_fd, events.data(), events.size()) >
+                               0) {
+                        }
+                    } else {
+                        std::this_thread::sleep_for(20ms);
+                    }
 
                     try {
                         connect();
+                        close_inotify();
                         return;
                     } catch (const std::system_error&) {
                         // Keep trying to connect until either connection gets
                         // accepted or the group host crashes
                     }
                 }
+
+                close_inotify();
 
                 // When the group host exits before we can connect to it this
                 // either means that there has been some kind of error (for
