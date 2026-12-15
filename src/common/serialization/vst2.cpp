@@ -16,6 +16,8 @@
 
 #include "vst2.h"
 
+#include <cstring>
+
 AEffect& update_aeffect(AEffect& plugin,
                         const AEffect& updated_plugin) noexcept {
     plugin.magic = updated_plugin.magic;
@@ -47,8 +49,15 @@ DynamicVstEvents::DynamicVstEvents(const VstEvents& c_events)
         const auto sysex_event =
             reinterpret_cast<VstMidiSysExEvent*>(c_events.events[i]);
         if (sysex_event->type == kVstSysExType) {
+            // The length of the SysEx data is in `dumpBytes`. `byteSize` is the
+            // size of the event struct itself, like for every other event.
+            const bool has_data =
+                sysex_event->sysexDump && sysex_event->dumpBytes > 0;
             sysex_data_.emplace_back(
-                i, std::string(sysex_event->sysexDump, sysex_event->byteSize));
+                i, has_data ? std::string(sysex_event->sysexDump,
+                                          static_cast<size_t>(
+                                              sysex_event->dumpBytes))
+                            : std::string());
         }
     }
 }
@@ -56,13 +65,7 @@ DynamicVstEvents::DynamicVstEvents(const VstEvents& c_events)
 VstEvents& DynamicVstEvents::as_c_events() {
     // As explained in `vst_events_buffer`'s docstring we have to build the
     // `VstEvents` struct by hand on the heap since it's actually a dynamically
-    // sized object. If we encountered any SysEx events, then we'll need to
-    // update the pointers in `events` to point to the correct data location.
-    for (const auto& [event_idx, data] : sysex_data_) {
-        auto& sysex_event =
-            reinterpret_cast<VstMidiSysExEvent&>(events_[event_idx]);
-        sysex_event.sysexDump = const_cast<char*>(data.data());
-    }
+    // sized object.
 
     // First we need to allocate enough memory for the entire object. The events
     // are stored as pointers to objects in the `events` vector that we sent
@@ -83,6 +86,36 @@ VstEvents& DynamicVstEvents::as_c_events() {
     vst_events->numEvents = static_cast<int>(events_.size());
     std::transform(events_.begin(), events_.end(), vst_events->events,
                    [](VstEvent& event) -> VstEvent* { return &event; });
+
+    // SysEx events are larger than the `VstEvent` slots in `events_`. Those
+    // slots only hold the fields a SysEx event shares with a regular MIDI
+    // event, and the pointer to the data lies past the end of a slot. So the
+    // complete SysEx events are built in a vector of their own from those
+    // shared fields and the data in `sysex_data_`, and the pointers for these
+    // events are redirected there.
+    sysex_events_.resize(sysex_data_.size());
+    for (size_t i = 0; i < sysex_data_.size(); i++) {
+        const auto& [event_idx, data] = sysex_data_[i];
+        if (event_idx >= events_.size()) {
+            continue;
+        }
+
+        VstMidiEvent header;
+        std::memcpy(&header, &events_[event_idx], sizeof(header));
+
+        VstMidiSysExEvent& sysex_event = sysex_events_[i];
+        sysex_event.type = kVstSysExType;
+        sysex_event.byteSize = sizeof(VstMidiSysExEvent);
+        sysex_event.deltaFrames = header.deltaFrames;
+        sysex_event.flags = header.flags;
+        sysex_event.dumpBytes = static_cast<int>(data.size());
+        sysex_event.reserved1 = nullptr;
+        sysex_event.sysexDump = const_cast<char*>(data.data());
+        sysex_event.reserved2 = nullptr;
+
+        vst_events->events[event_idx] =
+            reinterpret_cast<VstEvent*>(&sysex_event);
+    }
 
     return *vst_events;
 }

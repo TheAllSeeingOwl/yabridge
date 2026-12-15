@@ -120,10 +120,12 @@ class alignas(16) DynamicVstEvents {
     /**
      * MIDI events are sent just before the audio processing call. Technically a
      * host can call `effProcessEvents()` multiple times, but in practice this
-     * of course doesn't happen. In case the host or plugin sent SysEx data, we
-     * will need to update the `dumpBytes` field to point to the data stored in
-     * the `sysex_data_` field before dumping everything to
-     * `vst_events_buffer_`.
+     * of course doesn't happen.
+     *
+     * A SysEx event is larger than a `VstEvent`, so for those events this only
+     * holds the fields they share with regular MIDI events. Their data is
+     * stored in `sysex_data_`, and the complete events are rebuilt in
+     * `as_c_events()`.
      */
     llvm::SmallVector<VstEvent, 64> events_;
 
@@ -168,6 +170,13 @@ class alignas(16) DynamicVstEvents {
             ((64 - 1) *
              sizeof(VstEvent*))>  // NOLINT(bugprone-sizeof-expression)
         vst_events_buffer_;
+
+    /**
+     * The complete SysEx events `vst_events_buffer_` points to, one for every
+     * entry in `sysex_data_`. These are rebuilt on every `as_c_events()` call
+     * and are not sent over the socket.
+     */
+    llvm::SmallVector<VstMidiSysExEvent, 8> sysex_events_;
 };
 
 /**
