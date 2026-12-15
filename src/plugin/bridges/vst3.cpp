@@ -675,17 +675,17 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                         Response {
                     auto proxy = resolve_proxy(request.ara_dc_id);
                     if (!proxy)
-                        return {0};
+                        return {};
                     if (!proxy->host_instance_ ||
                         !proxy->host_instance_->contentAccessControllerInterface)
-                        return {0};
+                        return {};
                     ARA::ARAMusicalContextHostRef ctx{};
                     {
                         std::lock_guard ref_lock(proxy->host_refs_mutex_);
                         auto ctx_it = proxy->musical_context_host_refs_.find(
                             request.musical_context_host_ref);
                         if (ctx_it == proxy->musical_context_host_refs_.end())
-                            return {0};
+                            return {};
                         ctx = ctx_it->second;
                     }
                     ARA::ARAContentTimeRange ara_range{};
@@ -705,7 +705,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                                     request.content_type),
                                 range_ptr);
                     if (!reader) {
-                        return {0};
+                        return {};
                     }
                     // The plugin will read all events right away, so they go along
                     YaAra::ContentReaderResponse response{};
@@ -793,17 +793,17 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                         Response {
                     auto proxy = resolve_proxy(request.ara_dc_id);
                     if (!proxy)
-                        return {0};
+                        return {};
                     if (!proxy->host_instance_ ||
                         !proxy->host_instance_->contentAccessControllerInterface)
-                        return {0};
+                        return {};
                     ARA::ARAAudioSourceHostRef src_ref{};
                     {
                         std::lock_guard ref_lock(proxy->host_refs_mutex_);
                         auto src_it = proxy->audio_source_host_refs_.find(
                             request.audio_source_host_ref);
                         if (src_it == proxy->audio_source_host_refs_.end())
-                            return {0};
+                            return {};
                         src_ref = src_it->second;
                     }
                     ARA::ARAContentTimeRange ara_range{};
@@ -823,7 +823,7 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                                     request.content_type),
                                 range_ptr);
                     if (!reader) {
-                        return {0};
+                        return {};
                     }
                     // The plugin will read all events right away, so they go along
                     YaAra::ContentReaderResponse response{};

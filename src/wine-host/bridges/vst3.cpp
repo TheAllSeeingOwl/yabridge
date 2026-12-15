@@ -2701,7 +2701,7 @@ void Vst3Bridge::run() {
             -> YaAra::CreateContentReaderDC::Response {
             auto dc = resolve_dc(r.ara_dc_id);
             if (!dc || !dc->dc_instance)
-                return {0};
+                return {};
             const auto type = static_cast<ARA::ARAContentType>(r.content_type);
             return dc_call(dc.get(), [&](auto* iface, auto dcr)
                                          -> YaAra::ContentReaderResponse {
