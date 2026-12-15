@@ -491,10 +491,46 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
     let mut vst3_files: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut clap_files: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut so_files: Vec<NativeFile> = Vec::new();
+
+    // The directories yabridgectl writes its own files to. When one of these ends up inside of a
+    // plugin directory, the symlinks from the previous sync would be indexed as plugins, and every
+    // sync would nest another `yabridge` directory inside of the last one.
+    let output_dirs: Vec<PathBuf> = vec![
+        yabridge_vst2_home(),
+        yabridge_vst3_home(),
+        yabridge_clap_home(),
+    ]
+    .into_iter()
+    .flat_map(|dir| {
+        let canonical_dir = dir.canonicalize().ok();
+        std::iter::once(dir).chain(canonical_dir)
+    })
+    .collect();
+
     for (file_idx, path) in WalkDir::new(directory)
         .follow_links(true)
         .into_iter()
         .filter_entry(|e| {
+            if output_dirs.iter().any(|dir| e.path() == dir.as_path()) {
+                return false;
+            }
+
+            // A Wine prefix's `dosdevices` directory only contains links to its drives. One of
+            // those is the entire file system, and `drive_c` is indexed on its own.
+            if e.depth() > 0
+                && e.file_name() == "dosdevices"
+                && e.path()
+                    .parent()
+                    .is_some_and(|prefix| prefix.join("drive_c").is_dir())
+            {
+                return false;
+            }
+
+            // Resolving every path is expensive, and most people don't have a blacklist
+            if blacklist.is_empty() {
+                return true;
+            }
+
             // The blacklist entries are canonicalized to resolve symlinks and to normalize slashes,
             // so we should do the same thing here as well
             e.path()
@@ -505,12 +541,16 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
         .filter_map(|e| {
             // NOTE: Broken symlinks will also get an `Err` entry, so we'll use `err.path()` to
             //       still include them in the index
-            let path = match e {
-                Ok(entry) => entry.path().to_owned(),
-                Err(err) => err.path()?.to_owned(),
-            };
-
-            if !path.is_dir() { Some(path) } else { None }
+            match e {
+                // The entry already knows what it is, asking the file system again for every
+                // file adds up
+                Ok(entry) if entry.file_type().is_dir() => None,
+                Ok(entry) => Some(entry.into_path()),
+                Err(err) => {
+                    let path = err.path()?.to_owned();
+                    if !path.is_dir() { Some(path) } else { None }
+                }
+            }
         })
         .enumerate()
     {

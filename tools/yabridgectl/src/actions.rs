@@ -38,6 +38,34 @@ pub mod blacklist;
 
 /// Add a direcotry to the plugin locations. Duplicates get ignord because we're using ordered sets.
 pub fn add_directory(config: &mut Config, path: PathBuf) -> Result<()> {
+    // Yabridgectl writes its own files to these directories. Adding one of them, or a directory
+    // around one of them, as a plugin directory makes every sync pick up the files from the
+    // previous sync and nest another `yabridge` directory inside of the last one.
+    for output_dir in [
+        yabridge_vst2_home(),
+        yabridge_vst3_home(),
+        yabridge_clap_home(),
+    ]
+    .iter()
+    {
+        let canonical_output_dir = output_dir
+            .canonicalize()
+            .unwrap_or_else(|_| output_dir.clone());
+        if path.starts_with(&canonical_output_dir)
+            || canonical_output_dir.starts_with(&path)
+            || path.starts_with(output_dir)
+            || output_dir.starts_with(&path)
+        {
+            anyhow::bail!(
+                "'{}' cannot be used as a plugin directory because yabridgectl writes its own \
+                 files to '{}'. Add the directory in your Wine prefix that the Windows plugins \
+                 are installed to instead.",
+                path.display(),
+                output_dir.display()
+            );
+        }
+    }
+
     config.plugin_dirs.insert(path);
     config.write()
 }
