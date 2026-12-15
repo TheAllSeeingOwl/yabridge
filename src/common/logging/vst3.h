@@ -300,6 +300,7 @@ class Vst3Logger {
         bool is_host_plugin,
         const YaAra::IsAudioModificationPreservingAudioSourceSignal&);
     bool log_request(bool is_host_plugin, const YaAra::UninitializeAra&);
+    bool log_request(bool is_host_plugin, const YaAra::Batch&);
     void log_response(bool is_host_plugin,
                       const YaAra::GetProcessingAlgorithms::Response&);
     void log_response(bool is_host_plugin,

@@ -183,6 +183,7 @@ using Vst3ControlRequest =
                  YaAra::StoreAudioSourceToAudioFileChunk,
                  YaAra::IsAudioModificationPreservingAudioSourceSignal,
                  YaAra::UninitializeAra,
+                 YaAra::Batch,
                  YaAra::GetContentReaderEventCountDC,
                  YaAra::GetContentReaderDataForEventDC,
                  YaAra::DestroyContentReaderDC,

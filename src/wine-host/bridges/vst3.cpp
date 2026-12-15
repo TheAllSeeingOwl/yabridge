@@ -229,8 +229,7 @@ void Vst3Bridge::run() {
         });
     };
 #endif
-    sockets_.host_plugin_control_.receive_messages(
-        std::nullopt,
+    const auto handlers =
         overload{
             [&](const Vst3PluginFactoryProxy::Construct&)
                 -> Vst3PluginFactoryProxy::Construct::Response {
@@ -3295,6 +3294,27 @@ void Vst3Bridge::run() {
             return Ack{};
         },
 #endif  // WITH_ARA
+        };
+    sockets_.host_plugin_control_.receive_messages(
+        std::nullopt, [&]<typename T>(T& request) -> typename T::Response {
+#ifdef WITH_ARA
+            // Calls the native side collected during an editing cycle. They
+            // run in one go on the GUI thread, each through its own handler.
+            if constexpr (std::is_same_v<T, YaAra::Batch>) {
+                ara_call([&]() {
+                    for (auto& call : request.calls) {
+                        std::visit([&](auto& batched) { handlers(batched); },
+                                   call);
+                    }
+                });
+
+                return Ack{};
+            } else {
+                return handlers(request);
+            }
+#else
+            return handlers(request);
+#endif
         });
 }
 

@@ -1531,6 +1531,21 @@ Vst3PluginBridge::find_ara_document_controller(
     return nullptr;
 }
 
+void Vst3PluginBridge::flush_ara_batch(native_size_t ara_dc_id) {
+    std::shared_ptr<AraDocumentControllerProxy> proxy;
+    {
+        std::lock_guard lock(ara_document_controllers_mutex_);
+        if (const auto it = ara_document_controllers_.find(ara_dc_id);
+            it != ara_document_controllers_.end()) {
+            proxy = it->second;
+        }
+    }
+
+    if (proxy) {
+        proxy->flush_batch();
+    }
+}
+
 const ARA::ARAFactory* Vst3PluginBridge::ara_factory(YaAraFactory&& factory) {
     std::lock_guard lock(ara_factories_mutex_);
     if (const auto it = ara_factories_.find(factory.factoryID);

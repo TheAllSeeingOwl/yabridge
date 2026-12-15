@@ -1636,6 +1636,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
 
     YaPlugInEntryPoint::BindToDocumentControllerWithRoles::Response response;
     try {
+        bridge_.flush_ara_batch(dc_id);
         response = bridge_.send_message(
             YaPlugInEntryPoint::BindToDocumentControllerWithRoles{
                 .instance_id = instance_id(),
@@ -1676,6 +1677,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
                             auto* self = reinterpret_cast<Vst3PluginProxyImpl*>(
                                 rendererRef);
                             try {
+                                self->bridge_.flush_ara_batch(self->ara_bound_dc_id_);
                                 self->bridge_.send_message(
                                     YaAra::PluginExtension::PlaybackRendererAddRegion{
                                         self->instance_id(),
@@ -1689,6 +1691,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
                             auto* self = reinterpret_cast<Vst3PluginProxyImpl*>(
                                 rendererRef);
                             try {
+                                self->bridge_.flush_ara_batch(self->ara_bound_dc_id_);
                                 self->bridge_.send_message(
                                     YaAra::PluginExtension::PlaybackRendererRemoveRegion{
                                         self->instance_id(),
@@ -1714,6 +1717,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
                             auto* self = reinterpret_cast<Vst3PluginProxyImpl*>(
                                 rendererRef);
                             try {
+                                self->bridge_.flush_ara_batch(self->ara_bound_dc_id_);
                                 self->bridge_.send_message(
                                     YaAra::PluginExtension::EditorRendererAddRegion{
                                         self->instance_id(),
@@ -1727,6 +1731,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
                             auto* self = reinterpret_cast<Vst3PluginProxyImpl*>(
                                 rendererRef);
                             try {
+                                self->bridge_.flush_ara_batch(self->ara_bound_dc_id_);
                                 self->bridge_.send_message(
                                     YaAra::PluginExtension::EditorRendererRemoveRegion{
                                         self->instance_id(),
@@ -1740,6 +1745,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
                             auto* self = reinterpret_cast<Vst3PluginProxyImpl*>(
                                 rendererRef);
                             try {
+                                self->bridge_.flush_ara_batch(self->ara_bound_dc_id_);
                                 self->bridge_.send_message(
                                     YaAra::PluginExtension::EditorRendererAddRegionSequence{
                                         self->instance_id(),
@@ -1753,6 +1759,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
                             auto* self = reinterpret_cast<Vst3PluginProxyImpl*>(
                                 rendererRef);
                             try {
+                                self->bridge_.flush_ara_batch(self->ara_bound_dc_id_);
                                 self->bridge_.send_message(
                                     YaAra::PluginExtension::EditorRendererRemoveRegionSequence{
                                         self->instance_id(),
@@ -1806,6 +1813,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
                                             selection->timeRange->start,
                                             selection->timeRange->duration};
                                 }
+                                self->bridge_.flush_ara_batch(self->ara_bound_dc_id_);
                                 self->bridge_.send_message(msg);
                             } catch (...) {}
                         };
@@ -1826,6 +1834,7 @@ Vst3PluginProxyImpl::bindToDocumentControllerWithRoles(
                                         msg.region_sequence_refs.push_back(
                                             reinterpret_cast<uint64_t>(refs[i]));
                                 }
+                                self->bridge_.flush_ara_batch(self->ara_bound_dc_id_);
                                 self->bridge_.send_message(msg);
                             } catch (...) {}
                         };

@@ -976,6 +976,48 @@ struct DestroyContentReaderDC {
     }
 };
 
+// -- Batched calls ----------------------------------------------------------
+
+/**
+ * The document controller calls that the native side may collect during an
+ * editing cycle and send together. None of them returns anything, and during
+ * none of them may the plugin use the host's audio, content or archive
+ * interfaces, so the host does not need to wait for each one. See
+ * `AraDocumentControllerProxy::queue()`.
+ */
+using AraBatchedCall = std::variant<BeginEditing,
+                                    EndEditing,
+                                    UpdateDocumentProperties,
+                                    RemoveMusicalContext,
+                                    UpdateRegionSequenceProperties,
+                                    RemoveRegionSequence,
+                                    UpdateAudioModificationProperties,
+                                    DeactivateAndUnregisterAudioModification,
+                                    RemoveAudioModification,
+                                    UpdatePlaybackRegionProperties,
+                                    RemovePlaybackRegion>;
+
+/**
+ * Calls collected by the native side, run in this order in one go on the Wine
+ * side. An `EndEditing` can only be the last one.
+ */
+struct Batch {
+    using Response = Ack;
+
+    native_size_t ara_dc_id;
+    std::vector<AraBatchedCall> calls;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(ara_dc_id);
+        s.container(calls, max_batched_calls, [](S& s, AraBatchedCall& call) {
+            s.ext(call, bitsery::ext::InPlaceVariant{});
+        });
+    }
+
+    static constexpr size_t max_batched_calls = 1 << 12;
+};
+
 // -- ARA 2.0 document controller calls ---------------------------------------
 
 struct YaAraProcessingAlgorithm {

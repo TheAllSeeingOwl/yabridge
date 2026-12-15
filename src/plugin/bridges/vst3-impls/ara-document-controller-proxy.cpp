@@ -141,6 +141,48 @@ std::optional<YaAraContentTimeRange> to_ya(
 
 }  // namespace
 
+template <typename T>
+typename T::Response AraDocumentControllerProxy::send_message(
+    const T& request) {
+    flush_batch();
+    return bridge_.send_message(request);
+}
+
+template <typename T>
+typename T::Response AraDocumentControllerProxy::send_mutually_recursive_message(
+    const T& request) {
+    flush_batch();
+    return bridge_.send_mutually_recursive_message(request);
+}
+
+template <typename T>
+void AraDocumentControllerProxy::queue(T&& request) {
+    std::unique_lock lock(batch_mutex_);
+    if (!editing_) {
+        lock.unlock();
+        send_message(request);
+        return;
+    }
+
+    batch_.emplace_back(std::forward<T>(request));
+    if (batch_.size() >= YaAra::Batch::max_batched_calls) {
+        lock.unlock();
+        flush_batch();
+    }
+}
+
+void AraDocumentControllerProxy::flush_batch() {
+    YaAra::Batch batch{.ara_dc_id = ara_dc_id_, .calls = {}};
+    {
+        std::lock_guard lock(batch_mutex_);
+        if (batch_.empty()) {
+            return;
+        }
+        batch.calls.swap(batch_);
+    }
+
+    bridge_.send_message(batch);
+}
 
 AraDocumentControllerProxy::AraDocumentControllerProxy(
     Vst3PluginBridge& bridge,
@@ -237,7 +279,7 @@ AraDocumentControllerProxy::AraDocumentControllerProxy(
 void ARA_CALL AraDocumentControllerProxy::destroy(
     ARA::ARADocumentControllerRef r) {
     auto* p = self(r);
-    p->bridge_.send_mutually_recursive_message(
+    p->send_mutually_recursive_message(
         YaAra::DestroyDocumentController{p->ara_dc_id_});
     // unregister_ara_document_controller drops the shared_ptr that owns *p,
     // so p is dangling after this call. Nothing may access p after this line.
@@ -252,19 +294,38 @@ const ARA::ARAFactory* ARA_CALL AraDocumentControllerProxy::get_factory(
 void ARA_CALL AraDocumentControllerProxy::begin_editing(
     ARA::ARADocumentControllerRef r) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::BeginEditing{p->ara_dc_id_});
+    p->flush_batch();
+
+    std::lock_guard lock(p->batch_mutex_);
+    p->editing_ = true;
+    p->batch_.emplace_back(YaAra::BeginEditing{p->ara_dc_id_});
 }
 
 void ARA_CALL AraDocumentControllerProxy::end_editing(
     ARA::ARADocumentControllerRef r) {
     auto* p = self(r);
-    p->bridge_.send_mutually_recursive_message(YaAra::EndEditing{p->ara_dc_id_});
+    YaAra::Batch batch{.ara_dc_id = p->ara_dc_id_, .calls = {}};
+    {
+        std::lock_guard lock(p->batch_mutex_);
+        p->editing_ = false;
+        batch.calls.swap(p->batch_);
+    }
+
+    // The plugin may read audio and content during `endEditing()`, so the host
+    // thread has to be able to answer those callbacks
+    if (batch.calls.empty()) {
+        p->bridge_.send_mutually_recursive_message(
+            YaAra::EndEditing{p->ara_dc_id_});
+    } else {
+        batch.calls.emplace_back(YaAra::EndEditing{p->ara_dc_id_});
+        p->bridge_.send_mutually_recursive_message(batch);
+    }
 }
 
 void ARA_CALL AraDocumentControllerProxy::notify_model_updates(
     ARA::ARADocumentControllerRef r) {
     auto* p = self(r);
-    p->bridge_.send_mutually_recursive_message(
+    p->send_mutually_recursive_message(
         YaAra::NotifyModelUpdates{p->ara_dc_id_});
 }
 
@@ -273,7 +334,7 @@ AraDocumentControllerProxy::begin_restoring_document_from_archive(
     ARA::ARADocumentControllerRef r,
     ARA::ARAArchiveReaderHostRef archiveReaderHostRef) {
     auto* p = self(r);
-    auto result = p->bridge_.send_mutually_recursive_message(
+    auto result = p->send_mutually_recursive_message(
         YaAra::BeginRestoringDocumentFromArchive{
             p->ara_dc_id_,
             reinterpret_cast<uint64_t>(archiveReaderHostRef)});
@@ -292,7 +353,7 @@ AraDocumentControllerProxy::end_restoring_document_from_archive(
     ARA::ARADocumentControllerRef r,
     ARA::ARAArchiveReaderHostRef archiveReaderHostRef) {
     auto* p = self(r);
-    auto result = p->bridge_.send_mutually_recursive_message(
+    auto result = p->send_mutually_recursive_message(
         YaAra::EndRestoringDocumentFromArchive{
             p->ara_dc_id_,
             reinterpret_cast<uint64_t>(archiveReaderHostRef)});
@@ -310,7 +371,7 @@ ARA::ARABool ARA_CALL AraDocumentControllerProxy::store_document_to_archive(
     ARA::ARADocumentControllerRef r,
     ARA::ARAArchiveWriterHostRef archiveWriterHostRef) {
     auto* p = self(r);
-    auto result = p->bridge_.send_mutually_recursive_message(YaAra::StoreDocumentToArchive{
+    auto result = p->send_mutually_recursive_message(YaAra::StoreDocumentToArchive{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(archiveWriterHostRef)});
     return std::visit(
@@ -328,7 +389,7 @@ void ARA_CALL AraDocumentControllerProxy::update_document_properties(
     ARA::ARADocumentControllerRef r,
     const ARA::ARADocumentProperties* properties) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::UpdateDocumentProperties{
+    p->queue(YaAra::UpdateDocumentProperties{
         p->ara_dc_id_, to_ya(properties)});
 }
 
@@ -343,7 +404,7 @@ AraDocumentControllerProxy::create_musical_context(
         std::lock_guard lock(p->host_refs_mutex_);
         p->musical_context_host_refs_[handle] = hostRef;
     }
-    auto result = p->bridge_.send_mutually_recursive_message(YaAra::AddMusicalContext{
+    auto result = p->send_mutually_recursive_message(YaAra::AddMusicalContext{
         p->ara_dc_id_, handle, to_ya(properties)});
     return std::visit(
         [](auto&& v) -> ARA::ARAMusicalContextRef {
@@ -360,7 +421,7 @@ void ARA_CALL AraDocumentControllerProxy::update_musical_context_properties(
     ARA::ARAMusicalContextRef musicalContextRef,
     const ARA::ARAMusicalContextProperties* properties) {
     auto* p = self(r);
-    p->bridge_.send_mutually_recursive_message(YaAra::UpdateMusicalContextProperties{
+    p->send_mutually_recursive_message(YaAra::UpdateMusicalContextProperties{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(musicalContextRef),
         to_ya(properties)});
@@ -372,7 +433,7 @@ void ARA_CALL AraDocumentControllerProxy::update_musical_context_content(
     const ARA::ARAContentTimeRange* range,
     ARA::ARAContentUpdateFlags flags) {
     auto* p = self(r);
-    p->bridge_.send_mutually_recursive_message(YaAra::UpdateMusicalContextContent{
+    p->send_mutually_recursive_message(YaAra::UpdateMusicalContextContent{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(musicalContextRef),
         to_ya(range),
@@ -383,7 +444,7 @@ void ARA_CALL AraDocumentControllerProxy::destroy_musical_context(
     ARA::ARADocumentControllerRef r,
     ARA::ARAMusicalContextRef musicalContextRef) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::RemoveMusicalContext{
+    p->queue(YaAra::RemoveMusicalContext{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(musicalContextRef)});
     {
@@ -413,7 +474,7 @@ ARA::ARAAudioSourceRef ARA_CALL AraDocumentControllerProxy::create_audio_source(
         p->audio_source_channel_counts_.erase(handle);
     };
     try {
-        auto result = p->bridge_.send_mutually_recursive_message(YaAra::AddAudioSource{
+        auto result = p->send_mutually_recursive_message(YaAra::AddAudioSource{
             p->ara_dc_id_, handle, to_ya(properties)});
         return std::visit(
             [&](auto&& v) -> ARA::ARAAudioSourceRef {
@@ -447,7 +508,7 @@ void ARA_CALL AraDocumentControllerProxy::update_audio_source_properties(
         if (it != p->audio_source_handles_.end())
             p->audio_source_channel_counts_[it->second] = properties->channelCount;
     }
-    p->bridge_.send_mutually_recursive_message(YaAra::UpdateAudioSourceProperties{
+    p->send_mutually_recursive_message(YaAra::UpdateAudioSourceProperties{
         p->ara_dc_id_, source_ref, to_ya(properties)});
 }
 
@@ -457,7 +518,7 @@ void ARA_CALL AraDocumentControllerProxy::update_audio_source_content(
     const ARA::ARAContentTimeRange* range,
     ARA::ARAContentUpdateFlags flags) {
     auto* p = self(r);
-    p->bridge_.send_mutually_recursive_message(YaAra::UpdateAudioSourceContent{
+    p->send_mutually_recursive_message(YaAra::UpdateAudioSourceContent{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioSourceRef),
         to_ya(range),
@@ -469,7 +530,7 @@ void ARA_CALL AraDocumentControllerProxy::enable_audio_source_samples_access(
     ARA::ARAAudioSourceRef audioSourceRef,
     ARA::ARABool enable) {
     auto* p = self(r);
-    p->bridge_.send_mutually_recursive_message(YaAra::EnableAudioSourceSamplesAccess{
+    p->send_mutually_recursive_message(YaAra::EnableAudioSourceSamplesAccess{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioSourceRef),
         static_cast<int32_t>(enable)});
@@ -481,7 +542,7 @@ AraDocumentControllerProxy::deactivate_audio_source_for_undo_history(
     ARA::ARAAudioSourceRef audioSourceRef,
     ARA::ARABool deactivate) {
     auto* p = self(r);
-    p->bridge_.send_mutually_recursive_message(YaAra::DeactivateAndUnregisterAudioSource{
+    p->send_mutually_recursive_message(YaAra::DeactivateAndUnregisterAudioSource{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioSourceRef),
         static_cast<int32_t>(deactivate)});
@@ -492,7 +553,7 @@ void ARA_CALL AraDocumentControllerProxy::destroy_audio_source(
     ARA::ARAAudioSourceRef audioSourceRef) {
     auto* p = self(r);
     const uint64_t source_ref = reinterpret_cast<uint64_t>(audioSourceRef);
-    p->bridge_.send_message(YaAra::RemoveAudioSource{p->ara_dc_id_, source_ref});
+    p->send_message(YaAra::RemoveAudioSource{p->ara_dc_id_, source_ref});
     {
         std::lock_guard lock(p->host_refs_mutex_);
         auto it = p->audio_source_handles_.find(source_ref);
@@ -513,7 +574,7 @@ AraDocumentControllerProxy::create_audio_modification(
     const ARA::ARAAudioModificationProperties* properties) {
     auto* p = self(r);
     uint64_t handle = p->next_audio_modification_handle_.fetch_add(1);
-    auto result = p->bridge_.send_message(YaAra::AddAudioModification{
+    auto result = p->send_message(YaAra::AddAudioModification{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioSourceRef),
         handle,
@@ -539,7 +600,7 @@ AraDocumentControllerProxy::clone_audio_modification(
     const ARA::ARAAudioModificationProperties* properties) {
     auto* p = self(r);
     uint64_t handle = p->next_audio_modification_handle_.fetch_add(1);
-    auto result = p->bridge_.send_message(YaAra::CloneAudioModification{
+    auto result = p->send_message(YaAra::CloneAudioModification{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioModificationRef),
         handle,
@@ -562,7 +623,7 @@ void ARA_CALL AraDocumentControllerProxy::update_audio_modification_properties(
     ARA::ARAAudioModificationRef audioModificationRef,
     const ARA::ARAAudioModificationProperties* properties) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::UpdateAudioModificationProperties{
+    p->queue(YaAra::UpdateAudioModificationProperties{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioModificationRef),
         to_ya(properties)});
@@ -574,7 +635,7 @@ AraDocumentControllerProxy::deactivate_audio_modification_for_undo_history(
     ARA::ARAAudioModificationRef audioModificationRef,
     ARA::ARABool deactivate) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::DeactivateAndUnregisterAudioModification{
+    p->queue(YaAra::DeactivateAndUnregisterAudioModification{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioModificationRef),
         static_cast<int32_t>(deactivate)});
@@ -585,7 +646,7 @@ void ARA_CALL AraDocumentControllerProxy::destroy_audio_modification(
     ARA::ARAAudioModificationRef audioModificationRef) {
     auto* p = self(r);
     const uint64_t handle = reinterpret_cast<uint64_t>(audioModificationRef);
-    p->bridge_.send_message(
+    p->queue(
         YaAra::RemoveAudioModification{p->ara_dc_id_, handle});
     {
         std::lock_guard lock(p->host_refs_mutex_);
@@ -602,7 +663,7 @@ AraDocumentControllerProxy::create_playback_region(
     const ARA::ARAPlaybackRegionProperties* properties) {
     auto* p = self(r);
     uint64_t handle = p->next_playback_region_handle_.fetch_add(1);
-    auto result = p->bridge_.send_message(YaAra::AddPlaybackRegion{
+    auto result = p->send_message(YaAra::AddPlaybackRegion{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioModificationRef),
         handle,
@@ -625,7 +686,7 @@ void ARA_CALL AraDocumentControllerProxy::update_playback_region_properties(
     ARA::ARAPlaybackRegionRef playbackRegionRef,
     const ARA::ARAPlaybackRegionProperties* properties) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::UpdatePlaybackRegionProperties{
+    p->queue(YaAra::UpdatePlaybackRegionProperties{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(playbackRegionRef),
         to_ya(properties)});
@@ -636,7 +697,7 @@ void ARA_CALL AraDocumentControllerProxy::destroy_playback_region(
     ARA::ARAPlaybackRegionRef playbackRegionRef) {
     auto* p = self(r);
     const uint64_t handle = reinterpret_cast<uint64_t>(playbackRegionRef);
-    p->bridge_.send_message(
+    p->queue(
         YaAra::RemovePlaybackRegion{p->ara_dc_id_, handle});
     {
         std::lock_guard lock(p->host_refs_mutex_);
@@ -651,7 +712,7 @@ AraDocumentControllerProxy::create_region_sequence(
     const ARA::ARARegionSequenceProperties* properties) {
     auto* p = self(r);
     uint64_t handle = p->next_region_sequence_handle_.fetch_add(1);
-    auto result = p->bridge_.send_message(YaAra::AddRegionSequence{
+    auto result = p->send_message(YaAra::AddRegionSequence{
         p->ara_dc_id_, handle, to_ya(properties)});
     return std::visit(
         [&](auto&& v) -> ARA::ARARegionSequenceRef {
@@ -671,7 +732,7 @@ void ARA_CALL AraDocumentControllerProxy::update_region_sequence_properties(
     ARA::ARARegionSequenceRef regionSequenceRef,
     const ARA::ARARegionSequenceProperties* properties) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::UpdateRegionSequenceProperties{
+    p->queue(YaAra::UpdateRegionSequenceProperties{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(regionSequenceRef),
         to_ya(properties)});
@@ -682,7 +743,7 @@ void ARA_CALL AraDocumentControllerProxy::destroy_region_sequence(
     ARA::ARARegionSequenceRef regionSequenceRef) {
     auto* p = self(r);
     const uint64_t handle = reinterpret_cast<uint64_t>(regionSequenceRef);
-    p->bridge_.send_message(
+    p->queue(
         YaAra::RemoveRegionSequence{p->ara_dc_id_, handle});
     {
         std::lock_guard lock(p->host_refs_mutex_);
@@ -730,7 +791,7 @@ ARA::ARAContentReaderRef AraDocumentControllerProxy::create_content_reader(
     ARA::ARAContentType content_type,
     const ARA::ARAContentTimeRange* range) {
     auto* p = self(r);
-    auto response = p->bridge_.send_message(YaAra::CreateContentReaderDC{
+    auto response = p->send_message(YaAra::CreateContentReaderDC{
         .ara_dc_id = p->ara_dc_id_,
         .object = object,
         .object_ref = object_ref,
@@ -789,7 +850,7 @@ void ARA_CALL AraDocumentControllerProxy::request_audio_source_content_analysis(
     types.reserve(contentTypesCount);
     for (ARA::ARASize i = 0; i < contentTypesCount; ++i)
         types.push_back(static_cast<int32_t>(contentTypes[i]));
-    p->bridge_.send_message(YaAra::RequestAudioSourceContentAnalysis{
+    p->send_message(YaAra::RequestAudioSourceContentAnalysis{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(audioSourceRef),
         std::move(types)});
@@ -925,7 +986,7 @@ AraDocumentControllerProxy::get_content_reader_data_for_event(
     }
 
     const auto response =
-        p->bridge_.send_message(YaAra::GetContentReaderDataForEventDC{
+        p->send_message(YaAra::GetContentReaderDataForEventDC{
             p->ara_dc_id_, reader_ref, static_cast<int32_t>(eventIndex),
             static_cast<int32_t>(content_type)});
     if (response.data.empty())
@@ -946,7 +1007,7 @@ void ARA_CALL AraDocumentControllerProxy::destroy_content_reader(
         std::lock_guard lock(p->host_refs_mutex_);
         p->content_readers_.erase(reader_ref);
     }
-    p->bridge_.send_message(
+    p->send_message(
         YaAra::DestroyContentReaderDC{p->ara_dc_id_, reader_ref});
 }
 
@@ -1007,7 +1068,7 @@ ARA::ARABool ARA_CALL AraDocumentControllerProxy::restore_objects_from_archive(
         ya_filter = std::move(f);
     }
 
-    auto result = p->bridge_.send_mutually_recursive_message(YaAra::RestoreObjectsFromArchive{
+    auto result = p->send_mutually_recursive_message(YaAra::RestoreObjectsFromArchive{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(archiveReaderHostRef),
         std::move(ya_filter)});
@@ -1044,7 +1105,7 @@ ARA::ARABool ARA_CALL AraDocumentControllerProxy::store_objects_to_archive(
         ya_filter = std::move(f);
     }
 
-    auto result = p->bridge_.send_mutually_recursive_message(YaAra::StoreObjectsToArchive{
+    auto result = p->send_mutually_recursive_message(YaAra::StoreObjectsToArchive{
         p->ara_dc_id_,
         reinterpret_cast<uint64_t>(archiveWriterHostRef),
         std::move(ya_filter)});
@@ -1128,7 +1189,7 @@ AraDocumentControllerProxy::request_processing_algorithm_for_audio_source(
     ARA::ARAAudioSourceRef audioSourceRef,
     ARA::ARAInt32 algorithmIndex) {
     auto* p = self(r);
-    p->bridge_.send_message(YaAra::RequestProcessingAlgorithmForAudioSource{
+    p->send_message(YaAra::RequestProcessingAlgorithmForAudioSource{
         .ara_dc_id = p->ara_dc_id_,
         .audio_source_ref = reinterpret_cast<uint64_t>(audioSourceRef),
         .algorithm_index = algorithmIndex});
@@ -1170,7 +1231,7 @@ AraDocumentControllerProxy::store_audio_source_to_audio_file_chunk(
     ARA::ARAPersistentID* documentArchiveID,
     ARA::ARABool* openAutomatically) {
     auto* p = self(r);
-    const auto response = p->bridge_.send_mutually_recursive_message(
+    const auto response = p->send_mutually_recursive_message(
         YaAra::StoreAudioSourceToAudioFileChunk{
             .ara_dc_id = p->ara_dc_id_,
             .archive_writer_host_ref =

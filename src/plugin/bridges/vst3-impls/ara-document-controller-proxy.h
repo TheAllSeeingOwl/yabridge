@@ -49,6 +49,14 @@ class AraDocumentControllerProxy {
 
     native_size_t ara_dc_id() const noexcept { return ara_dc_id_; }
 
+    /**
+     * Send the calls `queue()` collected, if there are any. Every call that is
+     * not queued does this first, and so do the plugin extension calls of a
+     * plugin instance bound to this document controller, so the plugin sees
+     * all calls in the order the host made them.
+     */
+    void flush_batch();
+
     // Host-ref maps, keyed by the uint64_t handle we send over IPC.
     // These let task 8 (host callbacks) resolve handles back to host refs.
     // Protected by host_refs_mutex_; acquire before reading or writing.
@@ -111,6 +119,29 @@ class AraDocumentControllerProxy {
     // Pointer to the factory C struct that owns this DC. Set by
     // register_ara_document_controller so get_factory() can return it.
     const ARA::ARAFactory* factory_ = nullptr;
+
+   private:
+    // `bridge_.send_message()` and `bridge_.send_mutually_recursive_message()`
+    // after sending the queued calls
+    template <typename T>
+    typename T::Response send_message(const T& request);
+    template <typename T>
+    typename T::Response send_mutually_recursive_message(const T& request);
+
+    /**
+     * During an editing cycle, collect a call from `YaAra::AraBatchedCall`
+     * instead of sending it. The host does not wait for these calls, and the
+     * plugin may defer their effects until `endEditing()` anyway, which sends
+     * them all at once. Outside an editing cycle the call is sent right away.
+     * Only the host's model thread makes these calls, so they keep their
+     * order.
+     */
+    template <typename T>
+    void queue(T&& request);
+
+    std::mutex batch_mutex_;
+    std::vector<YaAra::AraBatchedCall> batch_;
+    bool editing_ = false;
 
    private:
     static AraDocumentControllerProxy* self(

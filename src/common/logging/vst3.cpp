@@ -2478,6 +2478,33 @@ bool Vst3Logger::log_request(bool is_host_plugin,
         });
 }
 
+bool Vst3Logger::log_request(bool is_host_plugin, const YaAra::Batch& r) {
+    return log_request_base(
+        is_host_plugin, Logger::Verbosity::all_events, [&](auto& msg) {
+            msg << "YaAra::Batch { ara_dc_id=" << r.ara_dc_id << ", calls=[";
+            bool first = true;
+            for (const auto& call : r.calls) {
+                msg << (first ? "" : ", ")
+                    << std::visit(
+                           overload{
+                               [](const YaAra::BeginEditing&) { return "beginEditing"; },
+                               [](const YaAra::EndEditing&) { return "endEditing"; },
+                               [](const YaAra::UpdateDocumentProperties&) { return "updateDocumentProperties"; },
+                               [](const YaAra::RemoveMusicalContext&) { return "destroyMusicalContext"; },
+                               [](const YaAra::UpdateRegionSequenceProperties&) { return "updateRegionSequenceProperties"; },
+                               [](const YaAra::RemoveRegionSequence&) { return "destroyRegionSequence"; },
+                               [](const YaAra::UpdateAudioModificationProperties&) { return "updateAudioModificationProperties"; },
+                               [](const YaAra::DeactivateAndUnregisterAudioModification&) { return "deactivateAudioModificationForUndoHistory"; },
+                               [](const YaAra::RemoveAudioModification&) { return "destroyAudioModification"; },
+                               [](const YaAra::UpdatePlaybackRegionProperties&) { return "updatePlaybackRegionProperties"; },
+                               [](const YaAra::RemovePlaybackRegion&) { return "destroyPlaybackRegion"; }},
+                           call);
+                first = false;
+            }
+            msg << "] }";
+        });
+}
+
 void Vst3Logger::log_response(bool is_host_plugin,
                               const YaAra::ContentReaderResponse& r) {
     log_response_base(is_host_plugin, [&](auto& msg) {

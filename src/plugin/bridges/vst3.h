@@ -328,6 +328,12 @@ class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
      * are created through the plugin's main factory on the Wine side.
      */
     const ARA::ARAFactory* ara_factory(YaAraFactory&& factory);
+
+    /**
+     * Send the calls the document controller with this ID has queued, see
+     * `AraDocumentControllerProxy::flush_batch()`.
+     */
+    void flush_ara_batch(native_size_t ara_dc_id);
 #endif
 
    private:
