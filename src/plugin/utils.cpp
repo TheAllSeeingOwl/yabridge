@@ -296,8 +296,9 @@ fs::path normalize_plugin_path(const fs::path& windows_library_path,
                 windows_library_path.parent_path().parent_path();
             const fs::path windows_bundle_home =
                 windows_bundle_contents.parent_path();
-            if (equals_case_insensitive(windows_bundle_contents.string(),
-                                        "Contents") &&
+            if (equals_case_insensitive(
+                    windows_bundle_contents.filename().string(),
+                    "Contents") &&
                 equals_case_insensitive(windows_bundle_home.filename().string(),
                                         win_module_name.string())) {
                 return windows_bundle_home;
