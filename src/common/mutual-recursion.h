@@ -16,16 +16,23 @@
 
 #pragma once
 
+#include <algorithm>
+#include <condition_variable>
 #include <exception>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <type_traits>
+#include <vector>
 
 #ifdef __WINE__
 #include "../wine-host/use-linux-asio.h"
 #endif
 #include <asio/dispatch.hpp>
 #include <asio/io_context.hpp>
+
+#include "utils.h"
 
 /**
  * A helper to allow mutually recursive calling sequences with remote function
@@ -65,7 +72,7 @@ template <typename Thread>
 class MutualRecursionHelper {
    public:
     /**
-     * Run `fn` from a new thread, during calls to `handle()` and
+     * Run `fn` from another thread, during calls to `handle()` and
      * `maybe_handle()` on this thread. See the docstring on
      * `MutualRecursionHelper` for more information on this mechanism.
      *
@@ -104,6 +111,14 @@ class MutualRecursionHelper {
                                  OnLeave&& on_leave) {
         using Result = std::invoke_result_t<F>;
 
+        // The function is called from another thread so we can handle calls to
+        // `handle()`/`maybe_handle()` from this thread. That thread comes from
+        // a pool. Starting a new thread for every call is slow, on the Wine
+        // side in particular, and some plugins make thousands of these calls
+        // in a row. This is done first so that failing to start a thread
+        // leaves nothing behind.
+        WorkerLease lease(*this);
+
         // This IO context will accept incoming calls from `handle()` and
         // `maybe_handle()` until the function returns. We keep these on a stack
         // as we need to support multiple levels of mutual recursion. This can
@@ -122,14 +137,11 @@ class MutualRecursionHelper {
         auto work_guard = asio::make_work_guard(*current_io_context);
         on_enter(current_io_context);
 
-        // We will call the function from another thread so we can handle calls
-        // to `handle()`/`maybe_handle()` from this thread
-        std::promise<Result> response_promise{};
-        Thread sending_thread([&]() {
-            // An exception escaping this thread would terminate the process,
-            // so it's passed on to the calling thread instead
-            std::optional<Result> response;
-            std::exception_ptr error;
+        // An exception escaping the other thread would terminate the process,
+        // so it's passed on to the calling thread instead
+        std::optional<Result> response;
+        std::exception_ptr error;
+        auto call_fn = [&]() {
             try {
                 response.emplace(fn());
             } catch (...) {
@@ -147,19 +159,26 @@ class MutualRecursionHelper {
             mutual_recursion_contexts_.erase(std::find(
                 mutual_recursion_contexts_.begin(),
                 mutual_recursion_contexts_.end(), current_io_context));
+        };
 
-            if (error) {
-                response_promise.set_exception(error);
-            } else {
-                response_promise.set_value(std::move(*response));
-            }
-        });
+        // Everything `call_fn` refers to lives on this stack frame. The guard
+        // waits for the worker to be done with it on every way out of this
+        // function, including when the IO context below throws. A new thread
+        // would have inherited this thread's scheduling, so the worker takes
+        // that over for the duration of the call.
+        WorkerDoneGuard done_guard(*lease.worker);
+        lease.worker->start(call_fn, get_realtime_priority());
 
         // Accept work from the other thread until we receive a response, at
         // which point the context will be stopped
         current_io_context->run();
 
-        return response_promise.get_future().get();
+        lease.worker->wait();
+        if (error) {
+            std::rethrow_exception(error);
+        }
+
+        return std::move(*response);
     }
 
     /**
@@ -216,6 +235,169 @@ class MutualRecursionHelper {
 
    private:
     /**
+     * A thread that runs the functions passed to `fork()`, one at a time. It
+     * is kept around after a call and reused for the next one.
+     */
+    class Worker {
+       public:
+        Worker() : thread_([this]() { run(); }) {}
+
+        ~Worker() noexcept {
+            {
+                std::lock_guard lock(mutex_);
+                stop_ = true;
+            }
+            wakeup_.notify_all();
+
+            // `thread_` is joined when it is destroyed. It is the last member,
+            // so that happens before the members it uses are gone.
+        }
+
+        Worker(const Worker&) = delete;
+        Worker& operator=(const Worker&) = delete;
+
+        /**
+         * Run `task` on this worker's thread. `task` is not copied. It has to
+         * stay alive until `wait()` has returned.
+         *
+         * @param task The function to run.
+         * @param realtime_priority The `SCHED_FIFO` priority the thread should
+         *   run `task` at, or a null value to run it without realtime
+         *   scheduling.
+         */
+        template <typename Task>
+        void start(Task& task, std::optional<int> realtime_priority) {
+            {
+                std::lock_guard lock(mutex_);
+                task_ = &task;
+                invoke_task_ = [](void* erased_task) {
+                    (*static_cast<Task*>(erased_task))();
+                };
+                requested_priority_ = realtime_priority;
+            }
+            wakeup_.notify_all();
+        }
+
+        /**
+         * Wait until the task passed to `start()` has finished and the thread
+         * no longer touches it. Returns immediately if there is none.
+         */
+        void wait() noexcept {
+            std::unique_lock lock(mutex_);
+            wakeup_.wait(lock, [&]() { return task_ == nullptr; });
+        }
+
+       private:
+        void run() noexcept {
+            // The scheduling this thread currently has. It starts out with
+            // whatever it inherited from the thread that created it.
+            std::optional<int> current_priority = get_realtime_priority();
+
+            std::unique_lock lock(mutex_);
+            while (true) {
+                wakeup_.wait(lock,
+                             [&]() { return task_ != nullptr || stop_; });
+                if (task_ == nullptr) {
+                    return;
+                }
+
+                void* const task = task_;
+                void (*const invoke_task)(void*) = invoke_task_;
+                const std::optional<int> requested_priority =
+                    requested_priority_;
+                lock.unlock();
+
+                if (requested_priority != current_priority) {
+                    if (requested_priority) {
+                        set_realtime_priority(true, *requested_priority);
+                    } else {
+                        set_realtime_priority(false);
+                    }
+                    current_priority = requested_priority;
+                }
+
+                // The tasks passed by `fork()` catch everything themselves
+                invoke_task(task);
+
+                lock.lock();
+                task_ = nullptr;
+                wakeup_.notify_all();
+            }
+        }
+
+        std::mutex mutex_;
+        /**
+         * Signalled when a task is set, when a task has finished, and when the
+         * worker should stop.
+         */
+        std::condition_variable wakeup_;
+        void* task_ = nullptr;
+        void (*invoke_task_)(void*) = nullptr;
+        std::optional<int> requested_priority_;
+        bool stop_ = false;
+
+        /**
+         * This has to be the last member. See the destructor.
+         */
+        Thread thread_;
+    };
+
+    /**
+     * Takes a worker out of the pool, starting a new one if there is none, and
+     * puts it back when the call is done.
+     */
+    struct WorkerLease {
+        explicit WorkerLease(MutualRecursionHelper& helper)
+            : helper(helper), worker(helper.acquire_worker()) {}
+
+        ~WorkerLease() noexcept { helper.release_worker(std::move(worker)); }
+
+        WorkerLease(const WorkerLease&) = delete;
+        WorkerLease& operator=(const WorkerLease&) = delete;
+
+        MutualRecursionHelper& helper;
+        std::unique_ptr<Worker> worker;
+    };
+
+    /**
+     * Waits for a worker to be done with its task when leaving a scope.
+     */
+    struct WorkerDoneGuard {
+        explicit WorkerDoneGuard(Worker& worker) noexcept : worker(worker) {}
+
+        ~WorkerDoneGuard() noexcept { worker.wait(); }
+
+        WorkerDoneGuard(const WorkerDoneGuard&) = delete;
+        WorkerDoneGuard& operator=(const WorkerDoneGuard&) = delete;
+
+        Worker& worker;
+    };
+
+    std::unique_ptr<Worker> acquire_worker() {
+        {
+            std::lock_guard lock(idle_workers_mutex_);
+            if (!idle_workers_.empty()) {
+                std::unique_ptr<Worker> worker =
+                    std::move(idle_workers_.back());
+                idle_workers_.pop_back();
+
+                return worker;
+            }
+        }
+
+        return std::make_unique<Worker>();
+    }
+
+    void release_worker(std::unique_ptr<Worker> worker) noexcept {
+        try {
+            std::lock_guard lock(idle_workers_mutex_);
+            idle_workers_.push_back(std::move(worker));
+        } catch (...) {
+            // The worker is stopped and joined when it goes out of scope here
+        }
+    }
+
+    /**
      * These IO contexts will let us call functions from the thread that's
      * currently calling `fork()` while we're waiting for the passed function to
      * return. We need an entire stack of these to be able to support deeply
@@ -227,4 +409,14 @@ class MutualRecursionHelper {
      */
     std::vector<std::shared_ptr<asio::io_context>> mutual_recursion_contexts_;
     std::mutex mutual_recursion_contexts_mutex_;
+
+    /**
+     * Workers that are not running a function for `fork()` at the moment.
+     * Calls that overlap, nested or from different threads, each use their
+     * own worker, so this grows to the largest number of calls that were ever
+     * active at once. These are declared last so the threads are stopped
+     * before anything else in this object is destroyed.
+     */
+    std::mutex idle_workers_mutex_;
+    std::vector<std::unique_ptr<Worker>> idle_workers_;
 };
