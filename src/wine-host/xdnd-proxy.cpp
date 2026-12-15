@@ -379,7 +379,7 @@ void WineXdndProxy::run_xdnd_loop() {
         // longer necessary).
         if (xdnd_warmup_active) {
             xdnd_warmup_active =
-                !last_window_accepted_status ||
+                !last_window_accepted_status &&
                 std::chrono::steady_clock::now() - drag_loop_start <= 200ms;
         }
 
