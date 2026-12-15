@@ -148,10 +148,15 @@ inline void write_object(Socket& socket,
     //       bit bridge. This won't make any function difference aside from the
     //       32-bit host application having to convert between 64 and 32 bit
     //       integers.
-    asio::write(socket, asio::buffer(std::array<uint64_t, 1>{size}));
-    const size_t bytes_written =
-        asio::write(socket, asio::buffer(buffer, size));
-    assert(bytes_written == size);
+    //
+    // The length and the object go out in a single gathered write. As two
+    // writes they cost two system calls for every message, and the other side
+    // could wake up for the length before the object had been sent.
+    const std::array<uint64_t, 1> message_length{size};
+    const std::array<asio::const_buffer, 2> message{
+        asio::buffer(message_length), asio::buffer(buffer.data(), size)};
+    [[maybe_unused]] const size_t bytes_written = asio::write(socket, message);
+    assert(bytes_written == sizeof(message_length) + size);
 }
 
 /**
