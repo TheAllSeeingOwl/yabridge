@@ -412,7 +412,7 @@ pub fn verify_wine_setup(config: &mut Config) -> Result<()> {
         })?
         .stdout;
     // Strip the trailing newline just to make the config file a bit neater
-    let mut wine_version = String::from_utf8(wine_version_output)?;
+    let mut wine_version = String::from_utf8_lossy(&wine_version_output).into_owned();
     wine_version.pop().with_context(|| {
         format!(
             "Running '{} --version' resulted in empty output",
@@ -458,7 +458,7 @@ pub fn verify_wine_setup(config: &mut Config) -> Result<()> {
     let output = Command::new(&host_binary_path)
         .output()
         .with_context(|| format!("Could not run '{}'", host_binary_path.display()))?;
-    let stderr = String::from_utf8(output.stderr)?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
     // There are three scenarios here:
     // - Either everything is fine and we'll see the usage string being printed

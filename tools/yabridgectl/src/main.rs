@@ -254,7 +254,8 @@ fn main() -> Result<()> {
                 // errors for missing arguments
                 path: options
                     .get_one::<PathBuf>("path")
-                    .and_then(|path| path.canonicalize().ok()),
+                    .map(|path| path.canonicalize())
+                    .transpose()?,
                 path_auto: options.get_flag("path_auto"),
                 vst2_location: options.get_one::<Vst2Location>("vst2_location").copied(),
                 no_verify: options.get_one::<bool>("no_verify").copied(),

@@ -19,6 +19,7 @@
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -151,9 +152,7 @@ impl Vst2Plugin {
         let file_name = self
             .path
             .file_name()
-            .unwrap()
-            .to_str()
-            .expect("Plugin name contains invalid UTF-8");
+            .unwrap();
         let file_name = Path::new(file_name).with_extension("so");
 
         match &self.subdirectory {
@@ -168,9 +167,7 @@ impl Vst2Plugin {
         let file_name = self
             .path
             .file_name()
-            .unwrap()
-            .to_str()
-            .expect("Plugin name contains invalid UTF-8");
+            .unwrap();
 
         match &self.subdirectory {
             Some(directory) => yabridge_vst2_home().join(directory).join(file_name),
@@ -195,13 +192,11 @@ impl Vst3Module {
     }
 
     /// Get the name of the module as a string. Should be in the format `Plugin Name.vst3`.
-    pub fn original_module_name(&self) -> &str {
+    pub fn original_module_name(&self) -> &OsStr {
         match &self.module {
             Vst3ModuleType::Legacy(path) | Vst3ModuleType::Bundle(path) => path
                 .file_name()
-                .unwrap()
-                .to_str()
-                .expect("VST3 module name contains invalid UTF-8"),
+                .unwrap(),
         }
     }
 
@@ -271,8 +266,6 @@ impl Vst3Module {
                 .with_extension("so")
                 .file_name()
                 .unwrap()
-                .to_str()
-                .expect("VST3 module name contains invalid UTF-8")
                 .to_owned(),
         };
 
@@ -337,9 +330,7 @@ impl ClapPlugin {
         let file_name = self
             .path
             .file_name()
-            .unwrap()
-            .to_str()
-            .expect("Plugin name contains invalid UTF-8");
+            .unwrap();
         let file_name = Path::new(file_name).with_extension("clap");
 
         match &self.subdirectory {
@@ -355,9 +346,7 @@ impl ClapPlugin {
         let file_name = self
             .path
             .file_name()
-            .unwrap()
-            .to_str()
-            .expect("Plugin name contains invalid UTF-8");
+            .unwrap();
         let file_name = Path::new(file_name).with_extension("clap-win");
 
         match &self.subdirectory {

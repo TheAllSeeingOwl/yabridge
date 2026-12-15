@@ -772,7 +772,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                             };
 
                             let managed_file = managed_vst3_bundle_files.contains(&path);
-                            match get_file_type(path).unwrap() {
+                            match get_file_type(path)? {
                                 // Don't remove directories, since we're not tracking the
                                 // directories within the bundle
                                 NativeFile::Directory(_) => None,
