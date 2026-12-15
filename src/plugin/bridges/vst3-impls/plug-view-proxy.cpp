@@ -16,6 +16,8 @@
 
 #include "plug-view-proxy.h"
 
+#include "plugin-proxy.h"
+
 RunLoopTasks::RunLoopTasks(Steinberg::IPtr<Steinberg::IPlugFrame> plug_frame)
     : run_loop_(plug_frame) {
     FUNKNOWN_CTOR
