@@ -17,6 +17,7 @@
 #include "xdnd-proxy.h"
 
 #include <iostream>
+#include <mutex>
 #include <numeric>
 
 #include "../common/notifications.h"
@@ -74,6 +75,13 @@ static WineXdndProxy* instance = nullptr;
  * process gets closed.
  */
 static std::atomic_size_t instance_reference_count = 0;
+
+/**
+ * Guards creating and destroying `instance`. The reference count alone does not
+ * keep a second thread from picking up `instance` while the first one is still
+ * creating it, or after the last handle destroyed it.
+ */
+static std::mutex instance_mutex;
 
 void CALLBACK dnd_winevent_callback(HWINEVENTHOOK hWinEventHook,
                                     DWORD event,
@@ -178,8 +186,10 @@ WineXdndProxy::WineXdndProxy()
 WineXdndProxy::Handle::Handle(WineXdndProxy* proxy) : proxy_(proxy) {}
 
 WineXdndProxy::Handle::~Handle() noexcept {
+    std::lock_guard lock(instance_mutex);
     if (instance_reference_count.fetch_sub(1) == 1) {
         delete proxy_;
+        instance = nullptr;
     }
 }
 
@@ -194,6 +204,7 @@ WineXdndProxy::Handle::Handle(Handle&& o) noexcept : proxy_(o.proxy_) {
 WineXdndProxy::Handle WineXdndProxy::get_handle() {
     // See the `instance` global above for an explanation on what's going on
     // here.
+    std::lock_guard lock(instance_mutex);
     if (instance_reference_count.fetch_add(1) == 0) {
         instance = new WineXdndProxy{};
     }
