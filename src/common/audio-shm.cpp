@@ -54,11 +54,21 @@ AudioShmBuffer::AudioShmBuffer(AudioShmBuffer&& o) noexcept
 }
 
 AudioShmBuffer& AudioShmBuffer::operator=(AudioShmBuffer&& o) noexcept {
-    config_ = std::move(o.config_);
-    shm_fd_ = std::move(o.shm_fd_);
-    shm_bytes_ = std::move(o.shm_bytes_);
-    shm_size_ = std::move(o.shm_size_);
-    o.is_moved_ = true;
+    if (this != &o) {
+        // Release the buffer we held until now, like the destructor does
+        if (!is_moved_) {
+            munmap(shm_bytes_, config_.size);
+            close(shm_fd_);
+            shm_unlink(config_.name.c_str());
+        }
+
+        config_ = std::move(o.config_);
+        shm_fd_ = std::move(o.shm_fd_);
+        shm_bytes_ = std::move(o.shm_bytes_);
+        shm_size_ = std::move(o.shm_size_);
+        is_moved_ = o.is_moved_;
+        o.is_moved_ = true;
+    }
 
     return *this;
 }
