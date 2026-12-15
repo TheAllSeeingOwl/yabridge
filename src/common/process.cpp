@@ -274,11 +274,45 @@ void Process::Handle::detach() noexcept {
 }
 
 void Process::Handle::terminate() const noexcept {
+    // `SIGINT` lets the Wine process shut down properly. If it has not exited
+    // some time after that, we stop waiting for it to cooperate. This runs on
+    // the thread that unloads the plugin, which usually is the host's GUI
+    // thread, and waiting forever here would hang the host application.
+    constexpr int grace_period_ms = 5000;
+
     if (pidfd_ >= 0) {
         syscall(SYS_pidfd_send_signal, pidfd_, SIGINT, nullptr, 0);
+
+        // A pidfd becomes readable once the process has exited
+        pollfd pidfd_poll{.fd = pidfd_, .events = POLLIN, .revents = 0};
+        int result;
+        do {
+            result = poll(&pidfd_poll, 1, grace_period_ms);
+        } while (result < 0 && errno == EINTR);
+
+        if (result == 0) {
+            syscall(SYS_pidfd_send_signal, pidfd_, SIGKILL, nullptr, 0);
+        }
     } else {
         kill(pid_, SIGINT);
+
+        // Without a pidfd all we can do is check on the process every once in
+        // a while. This also reaps the process when it has exited, after which
+        // the `wait()` below simply finds nothing left to wait for.
+        constexpr int check_interval_ms = 10;
+        int status = 0;
+        int waited_ms = 0;
+        while (waitpid(pid_, &status, WNOHANG) == 0) {
+            if (waited_ms >= grace_period_ms) {
+                kill(pid_, SIGKILL);
+                break;
+            }
+
+            usleep(check_interval_ms * 1000);
+            waited_ms += check_interval_ms;
+        }
     }
+
     wait();
 }
 
