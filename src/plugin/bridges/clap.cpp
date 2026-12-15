@@ -57,8 +57,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::host::RequestRestart& request)
                     -> clap::host::RequestRestart::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(plugin_proxy, [host = plugin_proxy
                                                                  .host_]() {
@@ -69,8 +70,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::host::RequestProcess& request)
                     -> clap::host::RequestProcess::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(plugin_proxy, [host = plugin_proxy
                                                                  .host_]() {
@@ -83,8 +85,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                         request)
                     -> clap::ext::audio_ports::host::IsRescanFlagSupported::
                         Response {
-                            const auto& [plugin_proxy, _] =
-                                get_proxy(request.owner_instance_id);
+                            // Not holding on to the lock here, see `get_proxy_unlocked()`
+                            clap_plugin_proxy& plugin_proxy =
+                                get_proxy_unlocked(request.owner_instance_id);
 
                             return run_on_main_thread(
                                        plugin_proxy,
@@ -100,8 +103,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                         },
                 [&](const clap::ext::audio_ports::host::Rescan& request)
                     -> clap::ext::audio_ports::host::Rescan::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -116,8 +120,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::audio_ports_config::host::Rescan& request)
                     -> clap::ext::audio_ports_config::host::Rescan::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -181,8 +186,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::latency::host::Changed& request)
                     -> clap::ext::latency::host::Changed::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -196,8 +202,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::note_name::host::Changed& request)
                     -> clap::ext::note_name::host::Changed::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -214,8 +221,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                         request)
                     -> clap::ext::note_ports::host::SupportedDialects::
                         Response {
-                            const auto& [plugin_proxy, _] =
-                                get_proxy(request.owner_instance_id);
+                            // Not holding on to the lock here, see `get_proxy_unlocked()`
+                            clap_plugin_proxy& plugin_proxy =
+                                get_proxy_unlocked(request.owner_instance_id);
 
                             return run_on_main_thread(
                                        plugin_proxy,
@@ -230,8 +238,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                         },
                 [&](const clap::ext::note_ports::host::Rescan& request)
                     -> clap::ext::note_ports::host::Rescan::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -246,8 +255,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::params::host::Rescan& request)
                     -> clap::ext::params::host::Rescan::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -266,8 +276,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::params::host::Clear& request)
                     -> clap::ext::params::host::Clear::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -282,8 +293,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::state::host::MarkDirty& request)
                     -> clap::ext::state::host::MarkDirty::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -297,8 +309,9 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::voice_info::host::Changed& request)
                     -> clap::ext::voice_info::host::Changed::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    // Not holding on to the lock here, see `get_proxy_unlocked()`
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     run_on_main_thread(
                         plugin_proxy,
@@ -371,6 +384,12 @@ ClapPluginBridge::get_proxy(size_t instance_id) {
 
     return std::pair<clap_plugin_proxy&, std::shared_lock<std::shared_mutex>>(
         *plugin_proxies_.at(instance_id), std::move(lock));
+}
+
+clap_plugin_proxy& ClapPluginBridge::get_proxy_unlocked(size_t instance_id) {
+    std::shared_lock lock(plugin_proxies_mutex_);
+
+    return *plugin_proxies_.at(instance_id);
 }
 
 void ClapPluginBridge::register_plugin_proxy(

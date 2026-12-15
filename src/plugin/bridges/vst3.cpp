@@ -253,8 +253,12 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const YaContextMenu::Popup& request)
                     -> YaContextMenu::Popup::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    // The lock is not held while this waits for the host's GUI thread.
+                    // Creating or destroying another object of this plugin
+                    // needs exclusive access on that same thread, and both
+                    // threads would then wait for each other forever.
+                    Vst3PluginProxyImpl& proxy_object =
+                        get_proxy(request.owner_instance_id).first;
 
                     Vst3PlugViewProxyImpl* plug_view =
                         proxy_object.last_created_plug_view_;
@@ -346,8 +350,12 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](YaPlugFrame::ResizeView& request)
                     -> YaPlugFrame::ResizeView::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    // The lock is not held while this waits for the host's GUI thread.
+                    // Creating or destroying another object of this plugin
+                    // needs exclusive access on that same thread, and both
+                    // threads would then wait for each other forever.
+                    Vst3PluginProxyImpl& proxy_object =
+                        get_proxy(request.owner_instance_id).first;
 
                     // XXX: As mentioned elsewhere, since VST3 only supports a
                     //      single plug view type at the moment we'll just
