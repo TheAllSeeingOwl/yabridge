@@ -3,8 +3,19 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
+  # The ARA SDK headers, at the revision `subprojects/ara.wrap` pins. The Nix
+  # build cannot let meson download them.
+  inputs.ara-api = {
+    url = "github:Celemony/ARA_API/65ec5c43b943a48cb5446f448a0492db6af8534b";
+    flake = false;
+  };
+
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      ara-api,
+    }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
@@ -27,6 +38,17 @@
         # flag is passed on the command line, so a default in `meson.build`
         # would not change it.
         mesonBuildType = "release";
+
+        # ARA support (upstream PR #500) is behind a build option. Its SDK is
+        # a meson subproject like the other bundled dependencies, so it is
+        # put in place the same way the nixpkgs recipe does it for those.
+        postUnpack = (old.postUnpack or "") + ''
+          cp -R --no-preserve=mode,ownership ${ara-api} "$sourceRoot/subprojects/ara"
+        '';
+        postPatch = (old.postPatch or "") + ''
+          cp subprojects/packagefiles/ara/* subprojects/ara
+        '';
+        mesonFlags = (old.mesonFlags or [ ]) ++ [ "-Dara=true" ];
       });
 
       # The nixpkgs recipe expects the 5.1.1 layout, where yabridgectl had its
