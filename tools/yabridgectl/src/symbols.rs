@@ -15,7 +15,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use anyhow::{Context, Result, anyhow, bail};
-use std::io::BufRead;
+use std::fs::File;
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::{path::Path, process::Command};
 
 use crate::util;
@@ -34,10 +35,148 @@ pub struct Pe32Info {
 /// it's not a PE32+ binary or because goblin could not read it and winedump is not installed. This
 /// function will also parse non-native binaries.
 pub fn parse_pe32_binary<P: AsRef<Path>>(binary: P) -> Result<Pe32Info> {
-    parse_pe32_goblin(&binary).or_else(|err| {
-        parse_pe32_winedump(binary)
-            .with_context(|| format!("Failed to parse with both winedump and goblin: {err}"))
-    })
+    parse_pe32_exports_only(&binary)
+        .or_else(|_| parse_pe32_goblin(&binary))
+        .or_else(|err| {
+            parse_pe32_winedump(&binary)
+                .with_context(|| format!("Failed to parse with both winedump and goblin: {err}"))
+        })
+}
+
+/// Read only the parts of a PE32(+) binary needed to list its exports: the headers, the section
+/// table and the export directory. Plugin libraries are often hundreds of megabytes large, and the
+/// other parsers read the whole file into memory to find a few hundred bytes. Anything this doesn't
+/// understand is an error, after which the caller falls back to goblin.
+fn parse_pe32_exports_only<P: AsRef<Path>>(binary: P) -> Result<Pe32Info> {
+    let mut file = File::open(binary.as_ref())?;
+    let file_size = file.metadata()?.len();
+
+    let mut read_at = |offset: u64, len: usize| -> Result<Vec<u8>> {
+        if offset.saturating_add(len as u64) > file_size {
+            bail!("PE structure points past the end of the file");
+        }
+        let mut buffer = vec![0u8; len];
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut buffer)?;
+        Ok(buffer)
+    };
+    let u16_at = |bytes: &[u8], offset: usize| -> Result<u16> {
+        bytes
+            .get(offset..offset + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .ok_or_else(|| anyhow!("Truncated PE structure"))
+    };
+    let u32_at = |bytes: &[u8], offset: usize| -> Result<u32> {
+        bytes
+            .get(offset..offset + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .ok_or_else(|| anyhow!("Truncated PE structure"))
+    };
+
+    let dos_header = read_at(0, 64)?;
+    if &dos_header[0..2] != b"MZ" {
+        bail!("Not a PE32(+) binary");
+    }
+    let pe_offset = u64::from(u32_at(&dos_header, 0x3c)?);
+
+    // The PE signature followed by the COFF file header
+    let coff_header = read_at(pe_offset, 24)?;
+    if &coff_header[0..4] != b"PE\0\0" {
+        bail!("Not a PE32(+) binary");
+    }
+    let num_sections = usize::from(u16_at(&coff_header, 4 + 2)?);
+    let optional_header_size = usize::from(u16_at(&coff_header, 4 + 16)?);
+
+    let optional_header = read_at(pe_offset + 24, optional_header_size)?;
+    let (is_64_bit, num_directories_offset) = match u16_at(&optional_header, 0)? {
+        0x10b => (false, 92),
+        0x20b => (true, 108),
+        magic => bail!("Unknown PE optional header magic {magic:#x}"),
+    };
+    let no_exports = || Pe32Info {
+        exports: Vec::new(),
+        is_64_bit,
+    };
+    if u32_at(&optional_header, num_directories_offset)? == 0 {
+        return Ok(no_exports());
+    }
+    // The export table is the first data directory
+    let export_rva = u32_at(&optional_header, num_directories_offset + 4)?;
+    let export_size = u32_at(&optional_header, num_directories_offset + 8)?;
+    if export_rva == 0 || export_size == 0 {
+        return Ok(no_exports());
+    }
+
+    let sections = read_at(
+        pe_offset + 24 + optional_header_size as u64,
+        num_sections * 40,
+    )?;
+    let rva_to_offset = |rva: u32| -> Result<u64> {
+        for section in sections.chunks_exact(40) {
+            let virtual_size = u32::from_le_bytes(section[8..12].try_into()?);
+            let virtual_address = u32::from_le_bytes(section[12..16].try_into()?);
+            let raw_size = u32::from_le_bytes(section[16..20].try_into()?);
+            let raw_offset = u32::from_le_bytes(section[20..24].try_into()?);
+            let size = virtual_size.max(raw_size);
+            if rva >= virtual_address && u64::from(rva) < u64::from(virtual_address) + u64::from(size)
+            {
+                return Ok(u64::from(raw_offset) + u64::from(rva - virtual_address));
+            }
+        }
+
+        bail!("RVA {rva:#x} is not in any section")
+    };
+
+    // The export directory's data usually contains the name pointer table and the names
+    // themselves, so that's read in one go
+    let export_offset = rva_to_offset(export_rva)?;
+    // Capped, since only the headers can be trusted to be small. Anything outside of this is
+    // read separately below.
+    let export_data_size = (export_size as usize)
+        .min(1 << 20)
+        .min(file_size.saturating_sub(export_offset) as usize);
+    let export_data = read_at(export_offset, export_data_size.max(40))?;
+    let num_names = u32_at(&export_data, 24)? as usize;
+    let names_rva = u32_at(&export_data, 32)?;
+    if num_names == 0 {
+        return Ok(no_exports());
+    }
+    if num_names > 1 << 20 {
+        bail!("Implausible number of exports: {num_names}");
+    }
+
+    let in_export_data = |rva: u32, len: usize| -> Option<usize> {
+        let start = rva.checked_sub(export_rva)? as usize;
+        (start + len <= export_data.len()).then_some(start)
+    };
+    let name_rvas = match in_export_data(names_rva, num_names * 4) {
+        Some(start) => export_data[start..start + num_names * 4].to_vec(),
+        None => read_at(rva_to_offset(names_rva)?, num_names * 4)?,
+    };
+
+    let c_string = |bytes: &[u8]| -> Result<String> {
+        let end = bytes
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| anyhow!("Unterminated export name"))?;
+        Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    };
+
+    let mut exports = Vec::with_capacity(num_names);
+    for index in 0..num_names {
+        let name_rva = u32_at(&name_rvas, index * 4)?;
+        let name = match in_export_data(name_rva, 0) {
+            Some(start) => c_string(&export_data[start..])?,
+            None => {
+                let offset = rva_to_offset(name_rva)?;
+                let len = 512.min((file_size.saturating_sub(offset)) as usize);
+                c_string(&read_at(offset, len)?)?
+            }
+        };
+        exports.push(name);
+    }
+
+    Ok(Pe32Info { exports, is_64_bit })
 }
 
 /// Parse using goblin. For the 700 plugin libraries I tested this only didn't work with one of
