@@ -730,22 +730,24 @@ ARA::ARAContentReaderRef AraDocumentControllerProxy::create_content_reader(
     ARA::ARAContentType content_type,
     const ARA::ARAContentTimeRange* range) {
     auto* p = self(r);
-    const uint64_t reader_ref =
-        p->bridge_
-            .send_message(YaAra::CreateContentReaderDC{
-                .ara_dc_id = p->ara_dc_id_,
-                .object = object,
-                .object_ref = object_ref,
-                .content_type = static_cast<int32_t>(content_type),
-                .range = to_ya(range)})
-            .value;
+    auto response = p->bridge_.send_message(YaAra::CreateContentReaderDC{
+        .ara_dc_id = p->ara_dc_id_,
+        .object = object,
+        .object_ref = object_ref,
+        .content_type = static_cast<int32_t>(content_type),
+        .range = to_ya(range)});
+    const uint64_t reader_ref = response.reader_ref;
     if (!reader_ref) {
         return nullptr;
     }
 
     {
         std::lock_guard lock(p->host_refs_mutex_);
-        p->content_reader_type_map_[reader_ref] = content_type;
+        auto& reader = p->content_readers_[reader_ref];
+        reader = AraContentReaderState{};
+        reader.type = content_type;
+        reader.prefetched = response.prefetched;
+        reader.events = std::move(response.events);
     }
 
     // This is the plugin's own pointer on the Wine side, passed back as is
@@ -880,10 +882,19 @@ ARA::ARAInt32 ARA_CALL AraDocumentControllerProxy::get_content_reader_event_coun
     ARA::ARADocumentControllerRef r,
     ARA::ARAContentReaderRef contentReaderRef) {
     auto* p = self(r);
+    const uint64_t reader_ref = reinterpret_cast<uint64_t>(contentReaderRef);
+    {
+        std::lock_guard lock(p->host_refs_mutex_);
+        if (const auto it = p->content_readers_.find(reader_ref);
+            it != p->content_readers_.end() && it->second.prefetched) {
+            return static_cast<ARA::ARAInt32>(it->second.events.size());
+        }
+    }
+
     return static_cast<ARA::ARAInt32>(
         p->bridge_
-            .send_message(YaAra::GetContentReaderEventCountDC{
-                p->ara_dc_id_, reinterpret_cast<uint64_t>(contentReaderRef)})
+            .send_message(
+                YaAra::GetContentReaderEventCountDC{p->ara_dc_id_, reader_ref})
             .value);
 }
 
@@ -893,42 +904,51 @@ AraDocumentControllerProxy::get_content_reader_data_for_event(
     ARA::ARAContentReaderRef contentReaderRef,
     ARA::ARAInt32 eventIndex) {
     auto* p = self(r);
-    const uint64_t handle = reinterpret_cast<uint64_t>(contentReaderRef);
+    const uint64_t reader_ref = reinterpret_cast<uint64_t>(contentReaderRef);
     ARA::ARAContentType content_type = ARA::kARAContentTypeNotes;
     {
         std::lock_guard lock(p->host_refs_mutex_);
-        auto it = p->content_reader_type_map_.find(handle);
-        if (it != p->content_reader_type_map_.end())
-            content_type = it->second;
+        const auto it = p->content_readers_.find(reader_ref);
+        if (it != p->content_readers_.end()) {
+            auto& reader = it->second;
+            if (reader.prefetched) {
+                if (eventIndex < 0 ||
+                    static_cast<size_t>(eventIndex) >= reader.events.size()) {
+                    return nullptr;
+                }
+                return reader.decoded.decode(
+                    reader.type,
+                    reader.events[static_cast<size_t>(eventIndex)]);
+            }
+            content_type = reader.type;
+        }
     }
+
     const auto response =
         p->bridge_.send_message(YaAra::GetContentReaderDataForEventDC{
-            p->ara_dc_id_, handle, static_cast<int32_t>(eventIndex),
+            p->ara_dc_id_, reader_ref, static_cast<int32_t>(eventIndex),
             static_cast<int32_t>(content_type)});
     if (response.data.empty())
         return nullptr;
 
     // Each reader keeps its own event, see `AraDecodedContentEvent`
     std::lock_guard lock(p->host_refs_mutex_);
-    return p->content_reader_events_[handle].decode(content_type,
-                                                    response.data);
+    return p->content_readers_[reader_ref].decoded.decode(content_type,
+                                                         response.data);
 }
 
 void ARA_CALL AraDocumentControllerProxy::destroy_content_reader(
     ARA::ARADocumentControllerRef r,
     ARA::ARAContentReaderRef contentReaderRef) {
     auto* p = self(r);
-    const uint64_t handle = reinterpret_cast<uint64_t>(contentReaderRef);
+    const uint64_t reader_ref = reinterpret_cast<uint64_t>(contentReaderRef);
     {
         std::lock_guard lock(p->host_refs_mutex_);
-        p->content_reader_type_map_.erase(handle);
-        p->content_reader_events_.erase(handle);
+        p->content_readers_.erase(reader_ref);
     }
-    p->bridge_.send_message(YaAra::DestroyContentReaderDC{
-        p->ara_dc_id_,
-        handle});
+    p->bridge_.send_message(
+        YaAra::DestroyContentReaderDC{p->ara_dc_id_, reader_ref});
 }
-
 
 void ARA_CALL AraDocumentControllerProxy::get_playback_region_head_and_tail_time(
     ARA::ARADocumentControllerRef r,

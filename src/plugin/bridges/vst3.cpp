@@ -707,11 +707,29 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     if (!reader) {
                         return {0};
                     }
-                    const uint64_t handle =
+                    // The plugin will read all events right away, so they go along
+                    YaAra::ContentReaderResponse response{};
+                    response.reader_ref =
                         proxy->next_content_reader_handle_.fetch_add(1);
-                    std::lock_guard ref_lock(proxy->host_refs_mutex_);
-                    proxy->content_reader_host_refs_.emplace(handle, reader);
-                    return {handle};
+                    const auto* content_access =
+                        proxy->host_instance_->contentAccessControllerInterface;
+                    const auto content_access_ref =
+                        proxy->host_instance_->contentAccessControllerHostRef;
+                    YaAra::prefetch_content_events(
+                        response,
+                        static_cast<ARA::ARAContentType>(request.content_type),
+                        content_access->getContentReaderEventCount(content_access_ref,
+                                                                   reader),
+                        [&](int32_t index) {
+                            return content_access->getContentReaderDataForEvent(
+                                content_access_ref, reader, index);
+                        });
+                    {
+                        std::lock_guard ref_lock(proxy->host_refs_mutex_);
+                        proxy->content_reader_host_refs_.emplace(response.reader_ref,
+                                                                 reader);
+                    }
+                    return response;
                 },
                 [&](const YaAra::HostCallback::IsAudioSourceContentAvailable&
                         request)
@@ -807,11 +825,29 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                     if (!reader) {
                         return {0};
                     }
-                    const uint64_t handle =
+                    // The plugin will read all events right away, so they go along
+                    YaAra::ContentReaderResponse response{};
+                    response.reader_ref =
                         proxy->next_content_reader_handle_.fetch_add(1);
-                    std::lock_guard ref_lock(proxy->host_refs_mutex_);
-                    proxy->content_reader_host_refs_.emplace(handle, reader);
-                    return {handle};
+                    const auto* content_access =
+                        proxy->host_instance_->contentAccessControllerInterface;
+                    const auto content_access_ref =
+                        proxy->host_instance_->contentAccessControllerHostRef;
+                    YaAra::prefetch_content_events(
+                        response,
+                        static_cast<ARA::ARAContentType>(request.content_type),
+                        content_access->getContentReaderEventCount(content_access_ref,
+                                                                   reader),
+                        [&](int32_t index) {
+                            return content_access->getContentReaderDataForEvent(
+                                content_access_ref, reader, index);
+                        });
+                    {
+                        std::lock_guard ref_lock(proxy->host_refs_mutex_);
+                        proxy->content_reader_host_refs_.emplace(response.reader_ref,
+                                                                 reader);
+                    }
+                    return response;
                 },
                 [&](const YaAra::HostCallback::GetContentReaderEventCount&
                         request)

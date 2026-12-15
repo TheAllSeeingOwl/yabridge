@@ -74,14 +74,10 @@ class AraDocumentControllerProxy {
         content_reader_host_refs_;
     std::atomic_uint64_t next_content_reader_handle_{1};
 
-    // DC-side content reader type tracking (plugin calls our DC to read its
-    // own analysis results; we need the type to deserialize event data).
-    std::unordered_map<uint64_t, ARA::ARAContentType>
-        content_reader_type_map_;
-
-    // The last event read from each of the plugin's content readers, keyed by
-    // reader. Protected by host_refs_mutex_.
-    std::unordered_map<uint64_t, AraDecodedContentEvent> content_reader_events_;
+    // The plugin's content readers the host created, keyed by the plugin's
+    // reader ref, with their events if those came along. Protected by
+    // host_refs_mutex_.
+    std::unordered_map<uint64_t, AraContentReaderState> content_readers_;
 
     // The plugin's processing algorithms, fetched once. The host may keep the
     // property structs for as long as the document controller exists, so they

@@ -123,6 +123,11 @@ private:
         ARA::ARAContentAccessControllerHostRef h,
         ARA::ARAMusicalContextHostRef ctx,
         ARA::ARAContentType type);
+    // Store a new reader of the host's with its events, if they came along
+    ARA::ARAContentReaderHostRef add_content_reader(
+        ARA::ARAContentType type,
+        YaAra::ContentReaderResponse&& response);
+
     static ARA::ARAContentReaderHostRef ARA_CALL
     create_musical_context_content_reader(
         ARA::ARAContentAccessControllerHostRef h,
@@ -204,17 +209,13 @@ private:
     mutable std::mutex last_event_mutex_;
     mutable std::string last_archive_id_;
 
-    // The last event read from each of the host's content readers, keyed by
-    // reader. The plugin gets a pointer into this that has to stay valid until
-    // its next read from the same reader. Protected by last_event_mutex_.
-    std::unordered_map<uint64_t, AraDecodedContentEvent> content_reader_events_;
 
-    // Maps content reader handle -> ARAContentType, populated by
-    // create_{musical_context,audio_source}_content_reader and erased by
-    // destroy_content_reader so get_content_reader_data_for_event can send the
-    // correct type.
-    std::mutex content_reader_type_map_mutex_;
-    std::unordered_map<uint64_t, ARA::ARAContentType> content_reader_type_map_;
+    // The host's content readers the plugin created, keyed by the native
+    // side's handle, with their events if those came along. The plugin gets a
+    // pointer into a reader's decoded event that has to stay valid until its
+    // next read from the same reader.
+    std::mutex content_readers_mutex_;
+    std::unordered_map<uint64_t, AraContentReaderState> content_readers_;
 
     // Maps audio reader handle -> channel count, protected by
     // audio_reader_map_mutex_ since readAudioSamples() may be called from

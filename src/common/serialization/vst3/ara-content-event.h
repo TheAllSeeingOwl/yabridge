@@ -184,4 +184,17 @@ class AraDecodedContentEvent {
     std::string name_;
 };
 
+/**
+ * What one side keeps for each of the other side's content readers.
+ */
+struct AraContentReaderState {
+    ARA::ARAContentType type = 0;
+    // All events of the reader when they came along with its creation, see
+    // `YaAra::ContentReaderResponse`. Otherwise every event is fetched on its
+    // own.
+    bool prefetched = false;
+    std::vector<std::vector<uint8_t>> events;
+    AraDecodedContentEvent decoded;
+};
+
 #endif  // WITH_ARA

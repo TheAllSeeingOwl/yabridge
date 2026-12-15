@@ -284,54 +284,69 @@ class MainContext {
     }
 
 #ifdef WITH_ARA
+    /**
+     * Run an ARA call on the GUI thread and wait for its result. This must not
+     * be called from the GUI thread itself.
+     *
+     * The call is queued on `ara_context_`. A GUI thread that is waiting for
+     * the next call of a burst runs it right away, otherwise the GUI thread is
+     * woken through its event loop. Only window messages reach a plugin that
+     * sits in a modal loop such as a dialog or a menu, so if the call has not
+     * started after a few milliseconds it is also sent that way. The 20 ms
+     * timer from `run()` stays as the last resort.
+     *
+     * Waking the GUI thread through a window message for every call cost about
+     * 20 µs per call, which adds up when a host sends one call per region while
+     * loading a project.
+     */
     template <std::invocable F>
-    std::future<std::invoke_result_t<F>> run_in_ara_context(F&& fn) {
+    std::invoke_result_t<F> run_ara_call(F&& fn) {
         using Result = std::invoke_result_t<F>;
         std::packaged_task<Result()> call_fn(std::forward<F>(fn));
         std::future<Result> result = call_fn.get_future();
         asio::dispatch(ara_context_, std::move(call_fn));
+        asio::post(context_, [this]() { poll_ara_context(); });
 
-        // Have the GUI thread pick the call up right away. The timer started
-        // in `run()` only fires every 20 ms, and only once the GUI thread
-        // dispatches window messages again. A host makes one of these calls
-        // for every audio source, region and property change, so waiting for
-        // the timer each time made loading a project take that long per call.
-        // The task also runs when the plugin sits in a modal loop. If it
-        // cannot be posted, the timer still picks the call up.
-        try {
-            post_gui_task([this]() { poll_ara_context(); });
-        } catch (const std::exception&) {
+        if (result.wait_for(std::chrono::milliseconds(2)) ==
+            std::future_status::timeout) {
+            try {
+                post_gui_task([this]() { poll_ara_context(); });
+            } catch (const std::exception&) {
+            }
         }
 
-        return result;
+        return result.get();
     }
 
     /**
-     * Run one queued ARA document controller call. With `YABRIDGE_ARA_BURST_MS`
-     * set, keep running the calls that the host sends right after it (each one
-     * within that many milliseconds of the previous one finishing) before
-     * returning to the Win32 message loop. A Windows host makes such a
-     * sequence (for instance `endEditing()`, `getPlaybackRegionHeadAndTailTime()`,
+     * Run one queued ARA call, and then keep running the calls that the host
+     * sends right after it (each one within `ara_burst_` of the previous one
+     * finishing) before returning to the event loop. A Windows host makes such
+     * a sequence (for instance one call per region when it loads a project, or
+     * `endEditing()`, `getPlaybackRegionHeadAndTailTime()`,
      * `beginRestoringDocumentFromArchive()` and
-     * `endRestoringDocumentFromArchive()` when it loads a project) from its GUI
-     * thread without dispatching window messages in between, so the plugin's
-     * own posted messages and timers never run inside the sequence. Synchro
-     * Arts RePitch drops the restored note edits when one of its JUCE messages
-     * runs between those calls. `notifyModelUpdates()`, which hosts call
-     * periodically on their own, does not start such a burst, and a burst
-     * returns to the message loop after one second at most.
+     * `endRestoringDocumentFromArchive()`) from its GUI thread without
+     * dispatching window messages in between, so the plugin's own posted
+     * messages and timers never run inside the sequence. Synchro Arts RePitch
+     * drops the restored note edits when one of its JUCE messages runs between
+     * those calls. Waiting here also saves waking the GUI thread for every
+     * call of the sequence.
+     *
+     * The wait is 250 µs by default, or `YABRIDGE_ARA_BURST_MS` milliseconds
+     * when that is set (0 turns it off). `notifyModelUpdates()`, which hosts
+     * call periodically on their own, does not start a burst, and a burst
+     * returns to the event loop after one second at most.
      */
     void poll_ara_context() {
         ara_call_starts_burst_ = true;
-        if (ara_context_.poll_one() == 0 || ara_burst_ms_ == 0 ||
+        if (ara_context_.poll_one() == 0 || ara_burst_.count() == 0 ||
             !ara_call_starts_burst_) {
             return;
         }
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(1);
         while (std::chrono::steady_clock::now() < deadline &&
-               ara_context_.run_one_for(
-                   std::chrono::milliseconds(ara_burst_ms_))) {
+               ara_context_.run_one_for(ara_burst_)) {
             // the next call of the same host sequence ran; wait for another
         }
     }
@@ -418,10 +433,11 @@ class MainContext {
     asio::executor_work_guard<asio::io_context::executor_type> ara_work_guard_{
         ara_context_.get_executor()};
     bool ara_call_starts_burst_ = true;
-    const unsigned int ara_burst_ms_ = [] {
+    const std::chrono::microseconds ara_burst_ = [] {
         const char* value = std::getenv("YABRIDGE_ARA_BURST_MS");
-        return value ? static_cast<unsigned int>(std::strtoul(value, nullptr, 10))
-                     : 0u;
+        return value ? std::chrono::microseconds(
+                           std::strtoul(value, nullptr, 10) * 1000)
+                     : std::chrono::microseconds(250);
     }();
 #endif
     /**

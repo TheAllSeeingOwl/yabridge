@@ -303,6 +303,8 @@ class Vst3Logger {
     void log_response(bool is_host_plugin,
                       const YaAra::GetProcessingAlgorithms::Response&);
     void log_response(bool is_host_plugin,
+                      const YaAra::ContentReaderResponse&);
+    void log_response(bool is_host_plugin,
                       const YaAra::StoreAudioSourceToAudioFileChunk::Response&);
     bool log_request(bool is_host_plugin,
                      const YaAra::GetContentReaderEventCountDC&);

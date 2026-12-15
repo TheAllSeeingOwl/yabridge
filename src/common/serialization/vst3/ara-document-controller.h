@@ -29,6 +29,7 @@
 #include "../../bitsery/ext/in-place-optional.h"
 #include "../../bitsery/ext/in-place-variant.h"
 #include "../../audio-shm.h"
+#include "ara-content-event.h"
 #include "../common.h"
 #include "base.h"
 #include "plugin/ara-factory.h"
@@ -240,6 +241,69 @@ struct HandleResponse {
     template <typename S>
     void serialize(S& s) { s.value8b(value); }
 };
+
+/**
+ * The most events a new content reader brings along, and the most bytes they
+ * may take. A reader with more is read one event per round trip.
+ */
+constexpr size_t max_prefetched_content_events = 1 << 16;
+constexpr size_t max_prefetched_content_bytes = 32 << 20;
+constexpr size_t max_content_event_size = 1 << 16;
+
+/**
+ * A new content reader, with all of its events when there are few enough.
+ * Hosts and plugins read a reader's events right after creating it, and ARA
+ * does not allow other document controller calls in between, so the events
+ * cannot change while the reader exists. Fetching them all at once saves one
+ * round trip per event.
+ */
+struct ContentReaderResponse {
+    uint64_t reader_ref = 0;
+    bool prefetched = false;
+    // From `encode_ara_content_event()`, empty for events the reader did not
+    // return
+    std::vector<std::vector<uint8_t>> events;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.value8b(reader_ref);
+        s.value1b(prefetched);
+        s.container(events, max_prefetched_content_events,
+                    [](S& s, std::vector<uint8_t>& event) {
+                        s.container1b(event, max_content_event_size);
+                    });
+    }
+};
+
+/**
+ * Fill in `response.events` with the reader's `count` events, read through
+ * `get_event(index)`, unless they would not fit.
+ */
+template <typename F>
+void prefetch_content_events(ContentReaderResponse& response,
+                             ARA::ARAContentType type,
+                             int32_t count,
+                             F&& get_event) {
+    if (count < 0 ||
+        static_cast<size_t>(count) > max_prefetched_content_events) {
+        return;
+    }
+
+    size_t total_size = 0;
+    response.events.reserve(static_cast<size_t>(count));
+    for (int32_t i = 0; i < count; ++i) {
+        std::vector<uint8_t> event = encode_ara_content_event(type, get_event(i));
+        total_size += event.size();
+        if (event.size() > max_content_event_size ||
+            total_size > max_prefetched_content_bytes) {
+            response.events.clear();
+            return;
+        }
+        response.events.push_back(std::move(event));
+    }
+
+    response.prefetched = true;
+}
 
 // -- Lifecycle ---------------------------------------------------------------
 
@@ -831,11 +895,11 @@ struct GetContentGradeDC {
 };
 
 /**
- * The response is the plugin's content reader ref, or 0. That is a pointer on
+ * The response has the plugin's content reader ref, or 0. That is a pointer on
  * the Wine side, so it needs all 64 bits.
  */
 struct CreateContentReaderDC {
-    using Response = HandleResponse;
+    using Response = ContentReaderResponse;
 
     native_size_t ara_dc_id;
     AraContentObject object;
@@ -1113,6 +1177,7 @@ namespace HostCallback {
 
 // Alias shared response types from parent namespace.
 using HandleResponse = YaAra::HandleResponse;
+using ContentReaderResponse = YaAra::ContentReaderResponse;
 using Int32Response  = YaAra::Int32Response;
 using BytesResponse  = YaAra::BytesResponse;
 
@@ -1258,7 +1323,7 @@ struct GetMusicalContextContentGrade {
 };
 
 struct CreateMusicalContextContentReader {
-    using Response = HandleResponse;
+    using Response = ContentReaderResponse;
     native_size_t ara_dc_id;
     uint64_t musical_context_host_ref;
     int32_t content_type;
@@ -1300,7 +1365,7 @@ struct GetAudioSourceContentGrade {
 };
 
 struct CreateAudioSourceContentReader {
-    using Response = HandleResponse;
+    using Response = ContentReaderResponse;
     native_size_t ara_dc_id;
     uint64_t audio_source_host_ref;
     int32_t content_type;

@@ -185,41 +185,48 @@ void Vst3Bridge::run() {
         return it->second;
     };
 
-    // All ARA document controller interface calls must run on the GUI thread
-    // (the same thread that called createDocumentControllerWithDocument).
-    // This helper dispatches fn(iface, dcr) on the GUI thread and returns
-    // the result. If we're already on the GUI thread (e.g. called from within
-    // an attached() or similar callback), execute directly to avoid deadlock.
-    const auto dc_call = [&]<typename F>(AraDocumentControllerInstance* dc,
-                                         F&& fn) {
-        using R = std::invoke_result_t<
-            F,
-            ARA::ARADocumentControllerInterface*,
-            ARA::ARADocumentControllerRef>;
+    // All calls into the plugin's ARA interfaces run on the GUI thread, the
+    // thread that created the document controller. This runs `fn` there and
+    // returns its result. On the GUI thread itself, for instance from inside
+    // a callback, `fn` runs directly. When the GUI thread waits for the native
+    // side in a mutually recursive call, `fn` runs there.
+    const auto ara_call = [&]<typename F>(F&& fn) -> std::invoke_result_t<F> {
+        using R = std::invoke_result_t<F>;
         if (main_context_.is_gui_thread()) {
-            return fn(dc->dc_instance->documentControllerInterface,
-                      dc->dc_instance->documentControllerRef);
+            return fn();
         }
+
         using Result = std::conditional_t<std::is_void_v<R>, bool, R>;
-        auto call = [dc, fn = std::forward<F>(fn)]() mutable -> Result {
+        auto call = [&fn]() -> Result {
             if constexpr (std::is_void_v<R>) {
-                fn(dc->dc_instance->documentControllerInterface,
-                   dc->dc_instance->documentControllerRef);
+                fn();
                 return true;
             } else {
-                return fn(dc->dc_instance->documentControllerInterface,
-                          dc->dc_instance->documentControllerRef);
+                return fn();
             }
         };
-        if (auto result = mutual_recursion_.maybe_handle(std::move(call))) {
-            if constexpr (!std::is_void_v<R>)
-                return *result;
-        } else {
-            if constexpr (std::is_void_v<R>)
-                main_context_.run_in_ara_context(std::move(call)).get();
-            else
-                return main_context_.run_in_ara_context(std::move(call)).get();
+        if (auto result = mutual_recursion_.maybe_handle(call)) {
+            if constexpr (!std::is_void_v<R>) {
+                return std::move(*result);
+            } else {
+                return;
+            }
         }
+
+        if constexpr (std::is_void_v<R>) {
+            main_context_.run_ara_call(std::move(call));
+        } else {
+            return main_context_.run_ara_call(std::move(call));
+        }
+    };
+
+    // `ara_call()` for a document controller call `fn(iface, dcr)`
+    const auto dc_call = [&]<typename F>(AraDocumentControllerInstance* dc,
+                                         F&& fn) {
+        return ara_call([&]() {
+            return fn(dc->dc_instance->documentControllerInterface,
+                      dc->dc_instance->documentControllerRef);
+        });
     };
 #endif
     sockets_.host_plugin_control_.receive_messages(
@@ -1771,11 +1778,10 @@ void Vst3Bridge::run() {
             // needs the Win32 message pump to be live for cross-apartment
             // marshalling.  Using CreateThread + WaitForSingleObject blocks
             // the GUI thread's message pump and produces a critical-section
-            // deadlock.  run_in_context dispatches to the asio GUI thread
-            // where the message loop runs, matching every other plugin call.
+            // deadlock. `ara_call()` runs it on the GUI thread, where the
+            // message loop runs, like every other ARA call.
             const ARA::ARAPlugInExtensionInstance* ext =
-                main_context_
-                    .run_in_context([&]() -> const ARA::ARAPlugInExtensionInstance* {
+                ara_call([&]() -> const ARA::ARAPlugInExtensionInstance* {
                         const auto& [instance, _] =
                             get_instance(request.instance_id);
                         if (instance.interfaces.plug_in_entry_point_2) {
@@ -1807,20 +1813,17 @@ void Vst3Bridge::run() {
                                    std::to_string(request.instance_id) +
                                    " - " + unavailable_interface + " unavailable");
                         return nullptr;
-                    }, true)
-                    .get();
+                    });
 
             if (!ext) {
                 return UniversalTResult(Steinberg::kResultFalse);
             }
 
-            main_context_
-                .run_in_context([&]() {
+            ara_call([&]() {
                     auto [instance, _] = get_instance(request.instance_id);
                     instance.ara_extension_instance.store(
                         ext, std::memory_order_release);
-                }, true)
-                .get();
+                });
 
             return YaAraPlugInExtensionInstance{
                 .has_playback_renderer =
@@ -1890,9 +1893,7 @@ void Vst3Bridge::run() {
             // Finding, initializing and using the factory all happen on the
             // GUI thread, like every other document controller call
             const ARA::ARADocumentControllerInstance* result =
-                main_context_
-                    .run_in_context(
-                        [&]() -> const ARA::ARADocumentControllerInstance* {
+                ara_call([&]() -> const ARA::ARADocumentControllerInstance* {
                             std::lock_guard lock(ara_factories_mutex_);
                             const ARA::ARAFactory* factory =
                                 find_ara_factory(request.factory_id);
@@ -1945,9 +1946,7 @@ void Vst3Bridge::run() {
                             return factory
                                 ->createDocumentControllerWithDocument(
                                     &dc_instance->host_instance, &properties);
-                        },
-                        true)
-                    .get();
+                        });
 
             if (!result) {
                 logger_.log(
@@ -1966,9 +1965,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::UninitializeAra& request)
             -> YaAra::UninitializeAra::Response {
-            main_context_
-                .run_in_context(
-                    [&]() {
+            ara_call([&]() {
                         std::lock_guard lock(ara_factories_mutex_);
                         const auto initialized =
                             ara_initialized_factories_.find(request.factory_id);
@@ -1981,9 +1978,7 @@ void Vst3Bridge::run() {
                             factory->uninitializeARA();
                         }
                         ara_initialized_factories_.erase(initialized);
-                    },
-                    true)
-                .wait();
+                    });
 
             return Ack{};
         },
@@ -2709,7 +2704,8 @@ void Vst3Bridge::run() {
             if (!dc || !dc->dc_instance)
                 return {0};
             const auto type = static_cast<ARA::ARAContentType>(r.content_type);
-            return {dc_call(dc.get(), [&](auto* iface, auto dcr) -> uint64_t {
+            return dc_call(dc.get(), [&](auto* iface, auto dcr)
+                                         -> YaAra::ContentReaderResponse {
                 ARA::ARAContentTimeRange range{};
                 const ARA::ARAContentTimeRange* range_ptr = nullptr;
                 if (r.range) {
@@ -2744,8 +2740,20 @@ void Vst3Bridge::run() {
 
                 // A pointer into the plugin's heap, which Wine puts above
                 // 4 GiB. All 64 bits go back to the host.
-                return reinterpret_cast<uint64_t>(reader);
-            })};
+                YaAra::ContentReaderResponse response{};
+                response.reader_ref = reinterpret_cast<uint64_t>(reader);
+                if (reader) {
+                    YaAra::prefetch_content_events(
+                        response, type,
+                        iface->getContentReaderEventCount(dcr, reader),
+                        [&](int32_t index) {
+                            return iface->getContentReaderDataForEvent(
+                                dcr, reader, index);
+                        });
+                }
+
+                return response;
+            });
         },
         [&](const YaAra::IsAudioSourceContentAnalysisIncompleteDC& r)
             -> YaAra::IsAudioSourceContentAnalysisIncompleteDC::Response {
@@ -3111,13 +3119,11 @@ void Vst3Bridge::run() {
                     ext->playbackRendererInterface->addPlaybackRegion) {
                     const auto ref = r.playback_renderer_ref;
                     const auto region = r.playback_region_ref;
-                    main_context_
-                        .run_in_context([ext, ref, region]() {
+                    ara_call([ext, ref, region]() {
                             ext->playbackRendererInterface->addPlaybackRegion(
                                 reinterpret_cast<ARA::ARAPlaybackRendererRef>(ref),
                                 reinterpret_cast<ARA::ARAPlaybackRegionRef>(region));
-                        }, true)
-                        .get();
+                        });
                 }
             }
             return Ack{};
@@ -3131,13 +3137,11 @@ void Vst3Bridge::run() {
                     ext->playbackRendererInterface->removePlaybackRegion) {
                     const auto ref = r.playback_renderer_ref;
                     const auto region = r.playback_region_ref;
-                    main_context_
-                        .run_in_context([ext, ref, region]() {
+                    ara_call([ext, ref, region]() {
                             ext->playbackRendererInterface->removePlaybackRegion(
                                 reinterpret_cast<ARA::ARAPlaybackRendererRef>(ref),
                                 reinterpret_cast<ARA::ARAPlaybackRegionRef>(region));
-                        }, true)
-                        .get();
+                        });
                 }
             }
             return Ack{};
@@ -3151,13 +3155,11 @@ void Vst3Bridge::run() {
                     ext->editorRendererInterface->addPlaybackRegion) {
                     const auto ref = r.editor_renderer_ref;
                     const auto region = r.playback_region_ref;
-                    main_context_
-                        .run_in_context([ext, ref, region]() {
+                    ara_call([ext, ref, region]() {
                             ext->editorRendererInterface->addPlaybackRegion(
                                 reinterpret_cast<ARA::ARAEditorRendererRef>(ref),
                                 reinterpret_cast<ARA::ARAPlaybackRegionRef>(region));
-                        }, true)
-                        .get();
+                        });
                 }
             }
             return Ack{};
@@ -3171,13 +3173,11 @@ void Vst3Bridge::run() {
                     ext->editorRendererInterface->removePlaybackRegion) {
                     const auto ref = r.editor_renderer_ref;
                     const auto region = r.playback_region_ref;
-                    main_context_
-                        .run_in_context([ext, ref, region]() {
+                    ara_call([ext, ref, region]() {
                             ext->editorRendererInterface->removePlaybackRegion(
                                 reinterpret_cast<ARA::ARAEditorRendererRef>(ref),
                                 reinterpret_cast<ARA::ARAPlaybackRegionRef>(region));
-                        }, true)
-                        .get();
+                        });
                 }
             }
             return Ack{};
@@ -3191,13 +3191,11 @@ void Vst3Bridge::run() {
                     ext->editorRendererInterface->addRegionSequence) {
                     const auto ref = r.editor_renderer_ref;
                     const auto seq = r.region_sequence_ref;
-                    main_context_
-                        .run_in_context([ext, ref, seq]() {
+                    ara_call([ext, ref, seq]() {
                             ext->editorRendererInterface->addRegionSequence(
                                 reinterpret_cast<ARA::ARAEditorRendererRef>(ref),
                                 reinterpret_cast<ARA::ARARegionSequenceRef>(seq));
-                        }, true)
-                        .get();
+                        });
                 }
             }
             return Ack{};
@@ -3211,13 +3209,11 @@ void Vst3Bridge::run() {
                     ext->editorRendererInterface->removeRegionSequence) {
                     const auto ref = r.editor_renderer_ref;
                     const auto seq = r.region_sequence_ref;
-                    main_context_
-                        .run_in_context([ext, ref, seq]() {
+                    ara_call([ext, ref, seq]() {
                             ext->editorRendererInterface->removeRegionSequence(
                                 reinterpret_cast<ARA::ARAEditorRendererRef>(ref),
                                 reinterpret_cast<ARA::ARARegionSequenceRef>(seq));
-                        }, true)
-                        .get();
+                        });
                 }
             }
             return Ack{};
@@ -3264,16 +3260,12 @@ void Vst3Bridge::run() {
                         sel.timeRange = nullptr;
                     }
                     // On the GUI thread, like the plugin's other ARA calls
-                    main_context_
-                        .run_in_context(
-                            [&]() {
+                    ara_call([&]() {
                                 ext->editorViewInterface->notifySelection(
                                     reinterpret_cast<ARA::ARAEditorViewRef>(
                                         r.editor_view_ref),
                                     &sel);
-                            },
-                            true)
-                        .get();
+                            });
                 }
             }
             return Ack{};
@@ -3290,18 +3282,14 @@ void Vst3Bridge::run() {
                     for (auto h : r.region_sequence_refs)
                         seqs.push_back(
                             reinterpret_cast<ARA::ARARegionSequenceRef>(h));
-                    main_context_
-                        .run_in_context(
-                            [&]() {
+                    ara_call([&]() {
                                 ext->editorViewInterface
                                     ->notifyHideRegionSequences(
                                         reinterpret_cast<ARA::ARAEditorViewRef>(
                                             r.editor_view_ref),
                                         static_cast<ARA::ARASize>(seqs.size()),
                                         seqs.empty() ? nullptr : seqs.data());
-                            },
-                            true)
-                        .get();
+                            });
                 }
             }
             return Ack{};

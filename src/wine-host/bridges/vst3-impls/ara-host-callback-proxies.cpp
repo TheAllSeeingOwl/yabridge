@@ -460,17 +460,13 @@ AraHostInstanceProxy::create_musical_context_content_reader(
     ARA::ARAContentType type,
     const ARA::ARAContentTimeRange* range) {
     auto* p = proxy_from_content_access(h);
-    const uint64_t id = p->bridge_.send_message(
-        YaAra::HostCallback::CreateMusicalContextContentReader{
+    return p->add_content_reader(
+        type, p->bridge_.send_message(
+                  YaAra::HostCallback::CreateMusicalContextContentReader{
             p->ara_dc_id_,
             reinterpret_cast<uint64_t>(ctx),
             static_cast<int32_t>(type),
-            to_ya(range)}).value;
-    if (id != 0) {
-        std::lock_guard lock(p->content_reader_type_map_mutex_);
-        p->content_reader_type_map_.insert_or_assign(id, type);
-    }
-    return reinterpret_cast<ARA::ARAContentReaderHostRef>(id);
+            to_ya(range)}));
 }
 
 ARA::ARABool ARA_CALL AraHostInstanceProxy::is_audio_source_content_available(
@@ -507,26 +503,49 @@ AraHostInstanceProxy::create_audio_source_content_reader(
     ARA::ARAContentType type,
     const ARA::ARAContentTimeRange* range) {
     auto* p = proxy_from_content_access(h);
-    const uint64_t id = p->bridge_.send_message(
-        YaAra::HostCallback::CreateAudioSourceContentReader{
+    return p->add_content_reader(
+        type, p->bridge_.send_message(
+                  YaAra::HostCallback::CreateAudioSourceContentReader{
             p->ara_dc_id_,
             reinterpret_cast<uint64_t>(source),
             static_cast<int32_t>(type),
-            to_ya(range)}).value;
-    if (id != 0) {
-        std::lock_guard lock(p->content_reader_type_map_mutex_);
-        p->content_reader_type_map_.insert_or_assign(id, type);
+            to_ya(range)}));
+}
+
+ARA::ARAContentReaderHostRef AraHostInstanceProxy::add_content_reader(
+    ARA::ARAContentType type,
+    YaAra::ContentReaderResponse&& response) {
+    if (!response.reader_ref) {
+        return nullptr;
     }
-    return reinterpret_cast<ARA::ARAContentReaderHostRef>(id);
+
+    std::lock_guard lock(content_readers_mutex_);
+    auto& reader = content_readers_[response.reader_ref];
+    reader = AraContentReaderState{};
+    reader.type = type;
+    reader.prefetched = response.prefetched;
+    reader.events = std::move(response.events);
+
+    return reinterpret_cast<ARA::ARAContentReaderHostRef>(response.reader_ref);
 }
 
 ARA::ARAInt32 ARA_CALL AraHostInstanceProxy::get_content_reader_event_count(
     ARA::ARAContentAccessControllerHostRef h,
     ARA::ARAContentReaderHostRef reader) {
     auto* p = proxy_from_content_access(h);
-    return p->bridge_.send_message(
-        YaAra::HostCallback::GetContentReaderEventCount{
-            p->ara_dc_id_, reinterpret_cast<uint64_t>(reader)}).value;
+    const uint64_t id = reinterpret_cast<uint64_t>(reader);
+    {
+        std::lock_guard lock(p->content_readers_mutex_);
+        if (const auto it = p->content_readers_.find(id);
+            it != p->content_readers_.end() && it->second.prefetched) {
+            return static_cast<ARA::ARAInt32>(it->second.events.size());
+        }
+    }
+
+    return p->bridge_
+        .send_message(
+            YaAra::HostCallback::GetContentReaderEventCount{p->ara_dc_id_, id})
+        .value;
 }
 
 const void* ARA_CALL AraHostInstanceProxy::get_content_reader_data_for_event(
@@ -537,10 +556,20 @@ const void* ARA_CALL AraHostInstanceProxy::get_content_reader_data_for_event(
     const uint64_t id = reinterpret_cast<uint64_t>(reader);
     ARA::ARAContentType content_type = 0;
     {
-        std::lock_guard lock(p->content_reader_type_map_mutex_);
-        auto type_it = p->content_reader_type_map_.find(id);
-        if (type_it != p->content_reader_type_map_.end())
-            content_type = type_it->second;
+        std::lock_guard lock(p->content_readers_mutex_);
+        const auto it = p->content_readers_.find(id);
+        if (it != p->content_readers_.end()) {
+            auto& state = it->second;
+            if (state.prefetched) {
+                if (index < 0 ||
+                    static_cast<size_t>(index) >= state.events.size()) {
+                    return nullptr;
+                }
+                return state.decoded.decode(
+                    state.type, state.events[static_cast<size_t>(index)]);
+            }
+            content_type = state.type;
+        }
     }
 
     const auto response = p->bridge_.send_message(
@@ -551,8 +580,8 @@ const void* ARA_CALL AraHostInstanceProxy::get_content_reader_data_for_event(
 
     // The pointer has to stay valid until the plugin reads from this same
     // reader again, so every reader decodes into its own storage
-    std::lock_guard lock(p->last_event_mutex_);
-    return p->content_reader_events_[id].decode(content_type, response.data);
+    std::lock_guard lock(p->content_readers_mutex_);
+    return p->content_readers_[id].decoded.decode(content_type, response.data);
 }
 
 void ARA_CALL AraHostInstanceProxy::destroy_content_reader(
@@ -561,12 +590,8 @@ void ARA_CALL AraHostInstanceProxy::destroy_content_reader(
     auto* p = proxy_from_content_access(h);
     const uint64_t id = reinterpret_cast<uint64_t>(reader);
     {
-        std::lock_guard lock(p->content_reader_type_map_mutex_);
-        p->content_reader_type_map_.erase(id);
-    }
-    {
-        std::lock_guard lock(p->last_event_mutex_);
-        p->content_reader_events_.erase(id);
+        std::lock_guard lock(p->content_readers_mutex_);
+        p->content_readers_.erase(id);
     }
     p->bridge_.send_message(YaAra::HostCallback::DestroyContentReader{
         p->ara_dc_id_, id});

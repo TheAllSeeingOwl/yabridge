@@ -2478,6 +2478,17 @@ bool Vst3Logger::log_request(bool is_host_plugin,
         });
 }
 
+void Vst3Logger::log_response(bool is_host_plugin,
+                              const YaAra::ContentReaderResponse& r) {
+    log_response_base(is_host_plugin, [&](auto& msg) {
+        msg << "{ reader_ref=" << r.reader_ref;
+        if (r.prefetched) {
+            msg << ", " << r.events.size() << " events";
+        }
+        msg << " }";
+    });
+}
+
 void Vst3Logger::log_response(
     bool is_host_plugin,
     const YaAra::GetProcessingAlgorithms::Response& r) {
