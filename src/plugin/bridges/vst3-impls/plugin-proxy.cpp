@@ -276,7 +276,21 @@ Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
     // We reuse this existing object to avoid allocations.
     // `YaProcessData::repopulate()` will write the input audio to the shared
     // audio buffers, so they're not stored within the request object itself.
-    assert(process_buffers_);
+    //
+    // The host should have activated the plugin first, and a block should not
+    // be larger than what it announced in `setupProcessing()`, in the sample
+    // size it announced. Copying a block that breaks either rule would run
+    // past the end of the shared audio buffers, so such a block is refused.
+    const size_t sample_size =
+        data.symbolicSampleSize == Steinberg::Vst::kSample64 ? sizeof(double)
+                                                             : sizeof(float);
+    if (!process_buffers_ || data.numSamples < 0 ||
+        static_cast<size_t>(data.numSamples) * sample_size >
+            process_buffers_->config_.channel_size) [[unlikely]] {
+        write_silence(data);
+        return Steinberg::kResultFalse;
+    }
+
     process_request_.instance_id = instance_id();
     process_request_.data.repopulate(data, *process_buffers_);
     process_request_.new_realtime_priority = new_realtime_priority;

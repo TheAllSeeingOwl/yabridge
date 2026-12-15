@@ -832,8 +832,17 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
     }
 
     // The host should have called `effMainsChanged()` before sending audio to
-    // process
-    assert(process_buffers_);
+    // process, and a block should not be larger than what it announced with
+    // `effSetBlockSize()`, in the precision it announced. Copying a block that
+    // breaks either rule would run past the end of the shared audio buffers,
+    // so such a block is answered with silence instead.
+    if (!process_buffers_ || sample_frames < 0 ||
+        static_cast<size_t>(sample_frames) * sizeof(T) >
+            process_buffers_->config_.channel_size) [[unlikely]] {
+        write_silence<T, replacing>(outputs, sample_frames);
+        return;
+    }
+
     for (int channel = 0; channel < plugin_.numInputs; channel++) {
         T* input_channel = process_buffers_->input_channel_ptr<T>(0, channel);
         std::copy_n(inputs[channel], sample_frames, input_channel);

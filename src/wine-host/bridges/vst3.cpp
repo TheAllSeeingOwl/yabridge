@@ -1620,6 +1620,9 @@ std::optional<AudioShmBuffer::Config> Vst3Bridge::setup_shared_audio_buffers(
     // host is going to pass 32-bit or 64-bit audio to the plugin
     const uint32_t buffer_size = current_offset;
 
+    const uint32_t channel_size = static_cast<uint32_t>(
+        instance.process_setup->maxSamplesPerBlock * sample_size);
+
     // If this function has been called previously and the layout did not
     // change, then we should not do any work. Comparing only the total size is
     // not enough: one input and two output channels take up as much space as
@@ -1637,6 +1640,7 @@ std::optional<AudioShmBuffer::Config> Vst3Bridge::setup_shared_audio_buffers(
         };
     if (instance.process_buffers &&
         instance.process_buffers->config_.size == buffer_size &&
+        instance.process_buffers->config_.channel_size == channel_size &&
         same_layout(instance.process_buffers->config_.input_offsets,
                     input_bus_offsets) &&
         same_layout(instance.process_buffers->config_.output_offsets,
@@ -1668,7 +1672,8 @@ std::optional<AudioShmBuffer::Config> Vst3Bridge::setup_shared_audio_buffers(
                 std::to_string(instance_id),
         .size = buffer_size,
         .input_offsets = std::move(input_bus_offsets_vector),
-        .output_offsets = std::move(output_bus_offsets_vector)};
+        .output_offsets = std::move(output_bus_offsets_vector),
+        .channel_size = channel_size};
     if (!instance.process_buffers) {
         instance.process_buffers.emplace(buffer_config);
     } else {

@@ -833,7 +833,9 @@ AudioShmBuffer::Config Vst2Bridge::setup_shared_audio_buffers() {
         .name = sockets_.base_dir_.filename().string(),
         .size = buffer_size,
         .input_offsets = {std::move(input_channel_offsets)},
-        .output_offsets = {std::move(output_channel_offsets)}};
+        .output_offsets = {std::move(output_channel_offsets)},
+        .channel_size =
+            static_cast<uint32_t>(*max_samples_per_block_ * sample_size)};
     if (!process_buffers_) {
         process_buffers_.emplace(buffer_config);
     } else {

@@ -312,7 +312,18 @@ clap_plugin_proxy::plugin_process(const struct clap_plugin* plugin,
     // `clap::process::Process::repopulate()` will write the input audio to the
     // shared audio buffers, so they're not stored within the request object
     // itself.
-    assert(self->process_buffers_);
+    //
+    // The host should have activated the plugin first, and a block should not
+    // be larger than the maximum it passed to `activate()`. Copying a block
+    // that breaks either rule would run past the end of the shared audio
+    // buffers, so such a block is refused.
+    if (!self->process_buffers_ ||
+        static_cast<size_t>(process->frames_count) * sizeof(float) >
+            self->process_buffers_->config_.channel_size) [[unlikely]] {
+        write_silence(*process);
+        return CLAP_PROCESS_ERROR;
+    }
+
     self->process_request_.instance_id = self->instance_id();
     self->process_request_.process.repopulate(*process,
                                               *self->process_buffers_);

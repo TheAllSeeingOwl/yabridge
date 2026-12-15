@@ -94,6 +94,18 @@ class AudioShmBuffer {
          */
         std::vector<std::vector<uint32_t>> output_offsets;
 
+        /**
+         * The number of bytes reserved for every channel, i.e. the maximum
+         * block size the host announced times the sample size the buffer was
+         * laid out for. The side that copies audio into and out of the buffer
+         * checks every block against this. A host that sends a larger block
+         * than it announced, or 64-bit audio after announcing 32-bit audio,
+         * would otherwise make us write past the end of the buffer. For CLAP
+         * plugins, where the sample size differs per port, this is the size
+         * for 32-bit audio.
+         */
+        uint32_t channel_size = 0;
+
         template <typename S>
         void serialize(S& s) {
             s.text1b(name, 1024);
@@ -104,6 +116,7 @@ class AudioShmBuffer {
             s.container(output_offsets, 8192, [](S& s, auto& offsets) {
                 s.container4b(offsets, 8192);
             });
+            s.value4b(channel_size);
         }
     };
 
