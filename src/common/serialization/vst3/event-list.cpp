@@ -190,6 +190,28 @@ void YaEventList::clear() noexcept {
     events_.clear();
 }
 
+/**
+ * Whether `YaEvent` can represent an event of this type. An event of any other
+ * type has to be dropped. `YaEvent` would otherwise carry it as its default
+ * payload, which is a note on event with every field set to zero.
+ */
+static bool is_supported_event_type(uint16 type) noexcept {
+    switch (type) {
+        case Steinberg::Vst::Event::kNoteOnEvent:
+        case Steinberg::Vst::Event::kNoteOffEvent:
+        case Steinberg::Vst::Event::kDataEvent:
+        case Steinberg::Vst::Event::kPolyPressureEvent:
+        case Steinberg::Vst::Event::kNoteExpressionValueEvent:
+        case Steinberg::Vst::Event::kNoteExpressionTextEvent:
+        case Steinberg::Vst::Event::kChordEvent:
+        case Steinberg::Vst::Event::kScaleEvent:
+        case Steinberg::Vst::Event::kLegacyMIDICCOutEvent:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void YaEventList::repopulate(Steinberg::Vst::IEventList& event_list) {
     // Copy over all events. Everything gets converted to `YaEvent`s. We sadly
     // can't construct these in place because we don't know the event type yet.
@@ -204,7 +226,8 @@ void YaEventList::repopulate(Steinberg::Vst::IEventList& event_list) {
         // Events the host fails to give us are skipped rather than passed on
         // uninitialized
         Steinberg::Vst::Event event{};
-        if (event_list.getEvent(i, event) == Steinberg::kResultOk) {
+        if (event_list.getEvent(i, event) == Steinberg::kResultOk &&
+            is_supported_event_type(event.type)) {
             events_.emplace_back(event);
         }
     }
@@ -250,6 +273,10 @@ tresult PLUGIN_API YaEventList::getEvent(int32 index,
 }
 
 tresult PLUGIN_API YaEventList::addEvent(Steinberg::Vst::Event& e /*in*/) {
+    if (!is_supported_event_type(e.type)) {
+        return Steinberg::kResultFalse;
+    }
+
     events_.push_back(e);
 
     return Steinberg::kResultOk;
