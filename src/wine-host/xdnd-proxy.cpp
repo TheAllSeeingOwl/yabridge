@@ -394,7 +394,9 @@ void WineXdndProxy::run_xdnd_loop() {
                 std::chrono::steady_clock::now() - drag_loop_start <= 200ms;
         }
 
-        std::this_thread::sleep_for(1ms);
+        // 250 updates per second are plenty for a drag, and every iteration
+        // wakes this thread and the X server at least once
+        std::this_thread::sleep_for(4ms);
 
         xcb_unique_ptr<xcb_generic_event_t> generic_event;
         while (generic_event.reset(xcb_poll_for_event(x11_connection_.get())),
@@ -439,9 +441,21 @@ void WineXdndProxy::run_xdnd_loop() {
         // child window may not support XDND so we need to check that
         // separately, as we still need to keep track of the pointer
         // coordinates.
-        const xcb_unique_ptr<xcb_query_pointer_reply_t> xdnd_window_query =
-            query_xdnd_aware_window_at_pointer(root_window_);
-        if (!xdnd_window_query) {
+        // A single query on the root window tells whether the button is still
+        // held and whether the pointer moved. Finding the window under the
+        // pointer below costs two round trips per level of the window tree, so
+        // that only happens when the pointer actually moved.
+        xcb_generic_error_t* pointer_error = nullptr;
+        const xcb_unique_ptr<xcb_query_pointer_reply_t> pointer(
+            xcb_query_pointer_reply(
+                x11_connection_.get(),
+                xcb_query_pointer(x11_connection_.get(), root_window_),
+                &pointer_error));
+        if (pointer_error) {
+            free(pointer_error);
+            continue;
+        }
+        if (!pointer) {
             continue;
         }
 
@@ -453,10 +467,15 @@ void WineXdndProxy::run_xdnd_loop() {
         //       that point the mouse pointer isn't grabbed by anything anymore.
         // NOTE: During the first couple of milliseconds we'll spam the host,
         //       see above for why this is necessary
-        left_mouse_button_held = xdnd_window_query->mask & XCB_BUTTON_MASK_1;
-        if (xdnd_window_query->root_x == last_pointer_x &&
-            xdnd_window_query->root_y == last_pointer_y &&
-            !xdnd_warmup_active) {
+        left_mouse_button_held = pointer->mask & XCB_BUTTON_MASK_1;
+        if (pointer->root_x == last_pointer_x &&
+            pointer->root_y == last_pointer_y && !xdnd_warmup_active) {
+            continue;
+        }
+
+        const xcb_unique_ptr<xcb_query_pointer_reply_t> xdnd_window_query =
+            query_xdnd_aware_window_at_pointer(root_window_);
+        if (!xdnd_window_query) {
             continue;
         }
 
