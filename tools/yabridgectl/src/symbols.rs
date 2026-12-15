@@ -133,7 +133,7 @@ fn parse_pe32_exports_only<P: AsRef<Path>>(binary: P) -> Result<Pe32Info> {
     // Capped, since only the headers can be trusted to be small. Anything outside of this is
     // read separately below.
     let export_data_size = (export_size as usize)
-        .min(1 << 20)
+        .min(16 << 20)
         .min(file_size.saturating_sub(export_offset) as usize);
     let export_data = read_at(export_offset, export_data_size.max(40))?;
     let num_names = u32_at(&export_data, 24)? as usize;
@@ -165,8 +165,11 @@ fn parse_pe32_exports_only<P: AsRef<Path>>(binary: P) -> Result<Pe32Info> {
     let mut exports = Vec::with_capacity(num_names);
     for index in 0..num_names {
         let name_rva = u32_at(&name_rvas, index * 4)?;
-        let name = match in_export_data(name_rva, 0) {
-            Some(start) => c_string(&export_data[start..])?,
+        // A name that runs past the end of the block read above is read on its own
+        let name = match in_export_data(name_rva, 0)
+            .and_then(|start| c_string(&export_data[start..]).ok())
+        {
+            Some(name) => name,
             None => {
                 let offset = rva_to_offset(name_rva)?;
                 let len = 512.min((file_size.saturating_sub(offset)) as usize);
