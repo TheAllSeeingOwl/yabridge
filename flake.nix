@@ -59,11 +59,7 @@
         inherit (yabridge) version;
 
         src = self;
-        cargoLock = {
-          lockFile = ./Cargo.lock;
-          # The `reflink` dependency is pinned to a git revision
-          allowBuiltinFetchGit = true;
-        };
+        cargoLock.lockFile = ./Cargo.lock;
         buildAndTestSubdir = "tools/yabridgectl";
 
         patches = [

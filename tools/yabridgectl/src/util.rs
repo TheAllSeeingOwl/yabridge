@@ -41,10 +41,10 @@ const YABRIDGE_HOST_EXPECTED_OUTPUT_PREFIX: &str = "Usage: yabridge-";
 const LIBDBUS_NAME: &str = "libdbus-1.so.3";
 const LIBDBUS_FALLBACK_NAME: &str = "libdbus-1.so";
 
-/// Wrapper around [`reflink::reflink_or_copy()`](reflink::reflink_or_copy) with a human readable
+/// Wrapper around [`reflink_copy::reflink_or_copy()`](reflink_copy::reflink_or_copy) with a human readable
 /// error message.
 pub fn copy_or_reflink<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<Option<u64>> {
-    reflink::reflink_or_copy(&from, &to).with_context(|| {
+    reflink_copy::reflink_or_copy(&from, &to).with_context(|| {
         format!(
             "Error reflinking '{}' to '{}'",
             from.as_ref().display(),
