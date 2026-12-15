@@ -75,10 +75,13 @@ constexpr uint32_t parent_event_mask =
  *       `ConfigureNotify` event or else the mouse clicks would be offset
  *       slightly when the mouse is already inside of the editor window when
  *       opening it.
+ * NOTE: The substructure notify mask is there so we get told when Wine unmaps
+ *       its window, see the `UnmapNotify` handler.
  */
 constexpr uint32_t wrapper_event_mask =
-    XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_STRUCTURE_NOTIFY |
-    XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE;
+    XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY |
+    XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_KEY_PRESS |
+    XCB_EVENT_MASK_KEY_RELEASE;
 
 /**
  * The name of the X11 property on the root window used to denote the active
@@ -109,6 +112,12 @@ constexpr char icccm_wm_window_role_property_name[] = "WM_WINDOW_ROLE";
  * <https://x.org/releases/X11R7.6/doc/xorg-docs/specs/ICCCM/icccm.html#wm_state_property>
  */
 constexpr uint32_t icccm_wm_state_normal = 1;
+
+/**
+ * This `WM_STATE` property value indicates that a window has been withdrawn by
+ * its owner, the counterpart to `icccm_wm_state_normal`.
+ */
+constexpr uint32_t icccm_wm_state_withdrawn = 0;
 
 // `xdnd_aware_property_name` was moved to `editor.h` so the unity build
 // succeeds
@@ -681,6 +690,31 @@ void Editor::handle_x11_events() noexcept {
                     // its window is, and it would map mouse input as if the
                     // window were in the top left corner of the screen
                     send_wine_window_position();
+                } break;
+                // The counterpart to the `MapRequest` handling above. When
+                // Wine withdraws its window, the window manager is expected to
+                // reflect that in the `WM_STATE` property, and Wine waits for
+                // that before it changes the window's state again. We only see
+                // this event for `wine_window_` itself, the host unmapping one
+                // of its own windows does not unmap ours.
+                case XCB_UNMAP_NOTIFY: {
+                    const auto event =
+                        reinterpret_cast<xcb_unmap_notify_event_t*>(
+                            generic_event.get());
+                    logger_.log_editor_trace([&]() {
+                        return "DEBUG: UnmapNotify for window " +
+                               std::to_string(event->window);
+                    });
+
+                    if (event->window == wine_window_) {
+                        const std::array<uint32_t, 2> values{
+                            icccm_wm_state_withdrawn, 0};
+                        xcb_change_property(
+                            x11_connection_.get(), XCB_PROP_MODE_REPLACE,
+                            wine_window_, xcb_wm_state_property_,
+                            xcb_wm_state_property_, 32, 2, values.data());
+                        xcb_flush(x11_connection_.get());
+                    }
                 } break;
                 // We want to grab keyboard input focus when the user hovers
                 // over our embedded Wine window AND that window is a child of
