@@ -284,6 +284,12 @@ void ARA_CALL AraHostInstanceProxy::destroy_audio_reader(
 // Archiving trampolines
 // ---------------------------------------------------------------------------
 
+/**
+ * The most bytes of an archive that go into a single message. This stays well
+ * below the size limit of the messages that carry them.
+ */
+constexpr ARA::ARASize max_archive_chunk_size = 16 << 20;
+
 ARA::ARASize ARA_CALL AraHostInstanceProxy::get_archive_size(
     ARA::ARAArchivingControllerHostRef h,
     ARA::ARAArchiveReaderHostRef reader) {
@@ -300,16 +306,28 @@ ARA::ARABool ARA_CALL AraHostInstanceProxy::read_bytes_from_archive(
     ARA::ARASize length,
     ARA::ARAByte buffer[]) {
     auto* p = proxy_from_archiving(h);
-    const auto response =
-        p->bridge_.send_message(YaAra::HostCallback::ReadBytesFromArchive{
-            p->ara_dc_id_,
-            reinterpret_cast<uint64_t>(reader),
-            static_cast<uint64_t>(position),
-            static_cast<uint64_t>(length)});
-    if (response.data.size() != length)
-        return ARA::kARAFalse;
-    std::copy(response.data.begin(), response.data.end(),
-              reinterpret_cast<uint8_t*>(buffer));
+
+    // The message that carries the bytes back is limited in size, and a
+    // request beyond the limit used to fail as a whole. Large archives are
+    // read in pieces instead.
+    ARA::ARASize bytes_done = 0;
+    while (bytes_done < length) {
+        const ARA::ARASize chunk_size =
+            std::min<ARA::ARASize>(length - bytes_done, max_archive_chunk_size);
+        const auto response =
+            p->bridge_.send_message(YaAra::HostCallback::ReadBytesFromArchive{
+                p->ara_dc_id_,
+                reinterpret_cast<uint64_t>(reader),
+                static_cast<uint64_t>(position + bytes_done),
+                static_cast<uint64_t>(chunk_size)});
+        if (response.data.size() != chunk_size)
+            return ARA::kARAFalse;
+        std::copy(response.data.begin(), response.data.end(),
+                  reinterpret_cast<uint8_t*>(buffer) + bytes_done);
+
+        bytes_done += chunk_size;
+    }
+
     return ARA::kARATrue;
 }
 
@@ -320,16 +338,35 @@ ARA::ARABool ARA_CALL AraHostInstanceProxy::write_bytes_to_archive(
     ARA::ARASize length,
     const ARA::ARAByte buffer[]) {
     auto* p = proxy_from_archiving(h);
-    std::vector<uint8_t> data(
-        reinterpret_cast<const uint8_t*>(buffer),
-        reinterpret_cast<const uint8_t*>(buffer) + length);
-    const int32_t result =
-        p->bridge_.send_message(YaAra::HostCallback::WriteBytesToArchive{
-            p->ara_dc_id_,
-            reinterpret_cast<uint64_t>(writer),
-            static_cast<uint64_t>(position),
-            std::move(data)}).value;
-    return result ? ARA::kARATrue : ARA::kARAFalse;
+
+    // The message that carries the bytes is limited in size, and going over
+    // the limit took the whole plugin host down. Large archives are written
+    // in pieces instead. An empty write is still passed on once.
+    ARA::ARASize bytes_done = 0;
+    do {
+        const ARA::ARASize chunk_size =
+            std::min<ARA::ARASize>(length - bytes_done, max_archive_chunk_size);
+        std::vector<uint8_t> data;
+        if (chunk_size > 0) {
+            const auto* chunk_begin =
+                reinterpret_cast<const uint8_t*>(buffer) + bytes_done;
+            data.assign(chunk_begin, chunk_begin + chunk_size);
+        }
+
+        const int32_t result =
+            p->bridge_
+                .send_message(YaAra::HostCallback::WriteBytesToArchive{
+                    p->ara_dc_id_, reinterpret_cast<uint64_t>(writer),
+                    static_cast<uint64_t>(position + bytes_done),
+                    std::move(data)})
+                .value;
+        if (!result)
+            return ARA::kARAFalse;
+
+        bytes_done += chunk_size;
+    } while (bytes_done < length);
+
+    return ARA::kARATrue;
 }
 
 void ARA_CALL AraHostInstanceProxy::notify_document_archiving_progress(
