@@ -983,10 +983,17 @@ std::optional<AudioShmBuffer::Config> ClapBridge::setup_shared_audio_buffers(
     const auto output_bus_offsets = create_bus_offsets(false);
     const uint32_t buffer_size = current_offset;
 
-    // If this function has been called previously and the size did not change,
-    // then we should not do any work
+    // If this function has been called previously and the layout did not
+    // change, then we should not do any work. Comparing only the total size is
+    // not enough: one input and two output channels take up as much space as
+    // two inputs and one output, and using the old channel offsets for that
+    // would index past the end of the per-port offset lists.
     if (instance.process_buffers &&
-        instance.process_buffers->config_.size == buffer_size) {
+        instance.process_buffers->config_.size == buffer_size &&
+        instance.process_buffers->config_.input_offsets ==
+            input_bus_offsets &&
+        instance.process_buffers->config_.output_offsets ==
+            output_bus_offsets) {
         return std::nullopt;
     }
 
