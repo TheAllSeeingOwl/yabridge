@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [7.0.0] - 2026-12-16
+
+### Breaking changes
+
+- Support for 32-bit Windows plugins has been removed: the 32-bit plugin host
+  (`yabridge-host-32.exe`), the `bitbridge` build option and the
+  `vst3_prefer_32bit` yabridge.toml option are gone. Loading a 32-bit plugin
+  fails with an error that says it is a 32-bit plugin. `yabridgectl sync` no
+  longer sets up 32-bit plugins, lists the ones it skipped and counts them in
+  its summary, and `yabridgectl status` marks them as not supported. A VST3
+  bundle's `x86-win` module is no longer used. `yabridgectl sync` lists the
+  `x86-win` and `i386-linux` files left in bundles it set up before as leftover
+  files, and `yabridgectl sync --prune` removes them. yabridgectl reports an
+  error when the Wine prefix it checks was created with `WINEARCH=win32`, since
+  yabridge cannot run there.
+- Protocol version 9, since the configuration sent to the Wine plugin host no
+  longer contains `vst3_prefer_32bit`. Plugin group socket names no longer
+  contain the architecture.
+
 ## [6.0.1] - 2026-12-16
 
 ### Breaking changes
