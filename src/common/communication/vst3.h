@@ -273,9 +273,11 @@ class Vst3Sockets final : public Sockets {
      * called in a hot loop, so there should not be any waiting or additional
      * thread or socket creation happening there.
      */
-    std::unordered_map<
-        size_t,
-        TypedMessageHandler<Thread, Vst3Logger, Vst3AudioProcessorRequest>>
+    std::unordered_map<size_t,
+                       TypedMessageHandler<Thread,
+                                           Vst3Logger,
+                                           Vst3AudioProcessorRequest,
+                                           true>>
         audio_processor_sockets_;
     std::mutex audio_processor_sockets_mutex_;
 
@@ -285,7 +287,7 @@ class Vst3Sockets final : public Sockets {
      * that can rearrange the map while we are reading it. The reference stays
      * valid until this instance itself gets removed.
      */
-    TypedMessageHandler<Thread, Vst3Logger, Vst3AudioProcessorRequest>&
+    TypedMessageHandler<Thread, Vst3Logger, Vst3AudioProcessorRequest, true>&
     audio_processor_sockets(size_t instance_id) {
         std::lock_guard lock(audio_processor_sockets_mutex_);
         return audio_processor_sockets_.at(instance_id);

@@ -362,7 +362,8 @@ class Vst2Sockets final : public Sockets {
           host_plugin_process_replacing_(
               sync_context_,
               (base_dir_ / "host_plugin_process_replacing.sock").string(),
-              listen),
+              listen,
+              true),
           host_plugin_control_(
               sync_context_,
               (base_dir_ / "host_plugin_control.sock").string(),

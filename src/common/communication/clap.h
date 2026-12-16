@@ -83,7 +83,7 @@ class ClapAudioThreadSockets {
     /**
      * Used for host->plugin audio thread function calls.
      */
-    TypedMessageHandler<Thread, ClapLogger, ClapAudioThreadControlRequest>
+    TypedMessageHandler<Thread, ClapLogger, ClapAudioThreadControlRequest, true>
         control_;
     /**
      * Used for plugin->host audio thread callbacks.

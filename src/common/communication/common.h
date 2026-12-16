@@ -38,6 +38,7 @@
 #include "../logging/common.h"
 #include "../serialization/common.h"
 #include "../utils.h"
+#include "shared-memory-stream.h"
 
 // Our input and output adapters for binary serialization always expect the data
 // to be encoded in little endian format. This should not make any difference
@@ -412,12 +413,20 @@ class SocketHandler {
      */
     SocketHandler(asio::io_context& io_context,
                   asio::local::stream_protocol::endpoint endpoint,
-                  bool listen)
+                  bool listen,
+                  bool shared_memory = false)
         : endpoint_(endpoint), socket_(io_context) {
         if (listen) {
             ghc::filesystem::create_directories(
                 ghc::filesystem::path(endpoint.path()).parent_path());
             acceptor_.emplace(io_context, endpoint);
+        }
+
+        // With `shared_memory` the data goes through a `SharedMemoryStream`,
+        // which the listening side creates here before the other side can
+        // connect. This is used for the socket that carries audio processing.
+        if (shared_memory) {
+            shared_memory_.emplace(socket_, endpoint, listen);
         }
     }
 
@@ -429,7 +438,13 @@ class SocketHandler {
     void connect() {
         if (acceptor_) {
             acceptor_->accept(socket_);
+            if (shared_memory_) {
+                shared_memory_->after_connect();
+            }
         } else {
+            if (shared_memory_) {
+                shared_memory_->before_connect();
+            }
             socket_.connect(endpoint_);
         }
     }
@@ -439,6 +454,10 @@ class SocketHandler {
      * `std::system_error` when this happens.
      */
     void close() {
+        if (shared_memory_) {
+            shared_memory_->close();
+        }
+
         // The shutdown can fail when the socket is already closed
         std::error_code err;
         socket_.shutdown(asio::local::stream_protocol::socket::shutdown_both,
@@ -467,7 +486,11 @@ class SocketHandler {
      */
     template <typename T>
     inline void send(const T& object, SerializationBufferBase& buffer) {
-        write_object(socket_, object, buffer);
+        if (shared_memory_) {
+            write_object(*shared_memory_, object, buffer);
+        } else {
+            write_object(socket_, object, buffer);
+        }
     }
 
     /**
@@ -477,7 +500,11 @@ class SocketHandler {
      */
     template <typename T>
     inline void send(const T& object) {
-        write_object(socket_, object);
+        if (shared_memory_) {
+            write_object(*shared_memory_, object);
+        } else {
+            write_object(socket_, object);
+        }
     }
 
     /**
@@ -511,6 +538,9 @@ class SocketHandler {
      */
     template <typename T>
     inline T& receive_single(T& object, SerializationBufferBase& buffer) {
+        if (shared_memory_) {
+            return read_object<T>(*shared_memory_, object, buffer);
+        }
         return read_object<T>(socket_, object, buffer);
     }
 
@@ -522,6 +552,9 @@ class SocketHandler {
      */
     template <typename T>
     inline T receive_single() {
+        if (shared_memory_) {
+            return read_object<T>(*shared_memory_);
+        }
         return read_object<T>(socket_);
     }
 
@@ -569,6 +602,11 @@ class SocketHandler {
      * connection.
      */
     std::optional<asio::local::stream_protocol::acceptor> acceptor_;
+
+    /**
+     * The data channel when the constructor's `shared_memory` was set.
+     */
+    std::optional<SharedMemoryStream> shared_memory_;
 };
 
 /**
@@ -593,9 +631,22 @@ class SocketHandler {
  *
  * @tparam Thread The thread implementation to use. On the Linux side this
  *   should be `std::jthread` and on the Wine side this should be `Win32Thread`.
+ * @tparam SharedMemoryPrimary Whether the primary connection carries its data
+ *   through a `SharedMemoryStream` instead of the socket. This is used for the
+ *   sockets that carry the calls made from audio threads. Callbacks then get a
+ *   `SharedMemoryStream&` for the primary connection and a socket for the
+ *   additional ones, so they have to accept both.
  */
-template <typename Thread>
+template <typename Thread, bool SharedMemoryPrimary = false>
 class AdHocSocketHandler {
+   public:
+    /**
+     * What the callbacks get for the primary connection.
+     */
+    using Primary = std::conditional_t<SharedMemoryPrimary,
+                                       SharedMemoryStream,
+                                       asio::local::stream_protocol::socket>;
+
    protected:
     /**
      * Sets up a single primary socket. The sockets won't be active until
@@ -620,6 +671,12 @@ class AdHocSocketHandler {
                 ghc::filesystem::path(endpoint.path()).parent_path());
             acceptor_.emplace(io_context, endpoint);
         }
+
+        // The listening side creates the shared memory object here, before
+        // the other side can connect
+        if constexpr (SharedMemoryPrimary) {
+            shared_memory_.emplace(socket_, endpoint, listen);
+        }
     }
 
    public:
@@ -638,7 +695,13 @@ class AdHocSocketHandler {
             // where we're handling `plugin_host_callback_` VST2 events
             acceptor_.reset();
             ghc::filesystem::remove(endpoint_.path());
+            if constexpr (SharedMemoryPrimary) {
+                shared_memory_->after_connect();
+            }
         } else {
+            if constexpr (SharedMemoryPrimary) {
+                shared_memory_->before_connect();
+            }
             socket_.connect(endpoint_);
         }
     }
@@ -648,6 +711,12 @@ class AdHocSocketHandler {
      * `std::system_error` when this happens.
      */
     void close() {
+        // A thread waiting on the shared memory, on either side, is woken up
+        // and fails just like a socket read would
+        if constexpr (SharedMemoryPrimary) {
+            shared_memory_->close();
+        }
+
         // The shutdown can fail when the socket is already closed
         std::error_code err;
         socket_.shutdown(asio::local::stream_protocol::socket::shutdown_both,
@@ -674,18 +743,20 @@ class AdHocSocketHandler {
      * the event there instead.
      *
      * @param callback A function that will be called with a reference to a
-     *   socket. This is either the primary `socket`, or a new ad hock socket if
-     *   this function is currently being called from another thread.
+     *   socket. This is either the primary `socket` (or its shared memory
+     *   stream, see `Primary`), or a new ad hock socket if this function is
+     *   currently being called from another thread.
      */
-    template <std::invocable<asio::local::stream_protocol::socket&> F>
-    std::invoke_result_t<F, asio::local::stream_protocol::socket&> send(
-        F&& callback) {
+    template <typename F>
+        requires std::invocable<F, Primary&> &&
+                 std::invocable<F, asio::local::stream_protocol::socket&>
+    std::invoke_result_t<F, Primary&> send(F&& callback) {
         // A bit of template and constexpr nastiness to allow us to either
         // return a value from the callback (for when writing the response to a
         // new object) or to return void (when we deserialize into an existing
         // object)
-        constexpr bool returns_void = std::is_void_v<
-            std::invoke_result_t<F, asio::local::stream_protocol::socket&>>;
+        constexpr bool returns_void =
+            std::is_void_v<std::invoke_result_t<F, Primary&>>;
 
         // XXX: Maybe at some point we should benchmark how often this
         //      ad hoc socket spawning mechanism gets used. If some hosts
@@ -697,10 +768,10 @@ class AdHocSocketHandler {
             // because the other side may not be listening for additional
             // connections yet
             if constexpr (returns_void) {
-                callback(socket_);
+                callback(primary());
                 sent_first_event_ = true;
             } else {
-                auto result = callback(socket_);
+                auto result = callback(primary());
                 sent_first_event_ = true;
 
                 return result;
@@ -729,10 +800,10 @@ class AdHocSocketHandler {
                     std::lock_guard lock(write_mutex_);
 
                     if constexpr (returns_void) {
-                        callback(socket_);
+                        callback(primary());
                         sent_first_event_ = true;
                     } else {
-                        auto result = callback(socket_);
+                        auto result = callback(primary());
                         sent_first_event_ = true;
 
                         return result;
@@ -761,7 +832,7 @@ class AdHocSocketHandler {
      *   same thing as `primary_callback`, but secondary sockets may need some
      *   different handling.
      */
-    template <std::invocable<asio::local::stream_protocol::socket&> F,
+    template <std::invocable<Primary&> F,
               std::invocable<asio::local::stream_protocol::socket&> G>
     void receive_multi(std::optional<std::reference_wrapper<Logger>> logger,
                        F&& primary_callback,
@@ -830,7 +901,7 @@ class AdHocSocketHandler {
         // socket shuts down
         while (true) {
             try {
-                primary_callback(socket_);
+                primary_callback(primary());
             } catch (const std::system_error&) {
                 // This happens when the sockets got closed because the plugin
                 // is being shut down
@@ -855,13 +926,26 @@ class AdHocSocketHandler {
      *
      * @overload
      */
-    template <std::invocable<asio::local::stream_protocol::socket&> F>
+    template <typename F>
+        requires std::invocable<F, Primary&> &&
+                 std::invocable<F, asio::local::stream_protocol::socket&>
     void receive_multi(std::optional<std::reference_wrapper<Logger>> logger,
                        F&& callback) {
         receive_multi(logger, callback, std::forward<F>(callback));
     }
 
    private:
+    /**
+     * The primary connection as the callbacks get it, see `Primary`.
+     */
+    Primary& primary() noexcept {
+        if constexpr (SharedMemoryPrimary) {
+            return *shared_memory_;
+        } else {
+            return socket_;
+        }
+    }
+
     /**
      * Used in `receive_multi()` to asynchronously listen for secondary socket
      * connections. After `callback()` returns this function will continue to be
@@ -923,6 +1007,12 @@ class AdHocSocketHandler {
     std::optional<asio::local::stream_protocol::acceptor> acceptor_;
 
     /**
+     * The primary connection's data channel when `SharedMemoryPrimary` is set.
+     * Created in the constructor and never reset afterwards.
+     */
+    std::optional<SharedMemoryStream> shared_memory_;
+
+    /**
      * After the socket gets closed, we do some cleanup at the end of
      * `receive_multi()`. To prevent use-after-frees, we should wait for this
      * function to exit when `close()`-ing a socket that's currently being
@@ -965,9 +1055,15 @@ class AdHocSocketHandler {
  *   `log_request(bool, T)` methods for every T in `Request`, as well as
  *   corresponding `log_response(bool, T::Response)` methods.
  * @tparam Request Either `Vst3ControlRequest` or `Vst3CallbackRequest`.
+ * @tparam SharedMemoryPrimary See `AdHocSocketHandler`. Set for the sockets
+ *   that carry calls made from audio threads.
  */
-template <typename Thread, typename LoggerImpl, typename Request>
-class TypedMessageHandler : public AdHocSocketHandler<Thread> {
+template <typename Thread,
+          typename LoggerImpl,
+          typename Request,
+          bool SharedMemoryPrimary = false>
+class TypedMessageHandler
+    : public AdHocSocketHandler<Thread, SharedMemoryPrimary> {
    public:
     /**
      * Sets up a single main socket for this type of events. The sockets won't
@@ -986,7 +1082,9 @@ class TypedMessageHandler : public AdHocSocketHandler<Thread> {
     TypedMessageHandler(asio::io_context& io_context,
                         asio::local::stream_protocol::endpoint endpoint,
                         bool listen)
-        : AdHocSocketHandler<Thread>(io_context, endpoint, listen) {}
+        : AdHocSocketHandler<Thread, SharedMemoryPrimary>(io_context,
+                                                          endpoint,
+                                                          listen) {}
 
     /**
      * Serialize and send an event over a socket and return the appropriate
@@ -1075,7 +1173,7 @@ class TypedMessageHandler : public AdHocSocketHandler<Thread> {
         // messages from arriving out of order. `AdHocSocketHandler::send()`
         // will either use a long-living primary socket, or if that's currently
         // in use it will spawn a new socket for us.
-        this->send([&](asio::local::stream_protocol::socket& socket) {
+        this->send([&](auto& socket) {
             write_object(socket, Request(object), buffer);
             read_object<TResponse>(socket, response_object, buffer);
         });
@@ -1143,8 +1241,7 @@ class TypedMessageHandler : public AdHocSocketHandler<Thread> {
         // Reading, processing, and writing back the response for the requests
         // we receive works in the same way regardless of which socket we're
         // using
-        const auto process_message =
-            [&](asio::local::stream_protocol::socket& socket) {
+        const auto process_message = [&](auto& socket) {
                 // The persistent buffer is only used when the
                 // `persistent_buffers` template value is enabled, but we'll
                 // always use the thread local persistent object. Because of
