@@ -97,7 +97,10 @@ Vst3HostContextProxyImpl::isPlugInterfaceSupported(const Steinberg::TUID _iid) {
         return bridge_.send_message(
             YaPlugInterfaceSupport::IsPlugInterfaceSupported{
                 .owner_instance_id = owner_instance_id(),
-                .iid = *reinterpret_cast<const Steinberg::TUID*>(&_iid)});
+                // `_iid` is the IID's address: an array parameter is a
+                // pointer. This used to take the address of that pointer and
+                // send the pointer's own bytes to the host.
+                .iid = *reinterpret_cast<const Steinberg::TUID*>(_iid)});
     } else {
         bridge_.logger_.log(
             "WARNING: Null pointer passed to "

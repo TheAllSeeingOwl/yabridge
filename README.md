@@ -130,6 +130,9 @@ which were merged and then finished here:
   list lost its contents in both directions.
 - A VST3 plugin that asks for a component restart while yabridge fetches its
   parameter list no longer appears to have no parameters.
+- VST3 plugins that ask the host whether it supports an interface get the
+  host's real answer. yabridge used to send the host the address of the
+  interface ID instead of the ID, so the answer was always no.
 - Many assertions on data from hosts and plugins, which took the host down in
   release builds, are now checks that fail only the call.
 
@@ -213,9 +216,9 @@ work.
 - The plugin libraries and the Wine plugin host only work together when they
   speak the same protocol version. When that changes, a plugin group host from
   the previous version has to exit first, which happens once every host that
-  uses it is closed. 7.0.2 speaks the same protocol as 7.0.1: a 7.0.1 group
-  host that is still running keeps serving 7.0.2 plugins, without the Wine
-  plugin host side of the 7.0.2 fixes, until it exits.
+  uses it is closed. 7.0.1, 7.0.2 and 7.0.3 speak the same protocol: an older
+  group host that is still running keeps serving newer plugins, without the
+  Wine plugin host side of the newer fixes, until it exits.
 
 ## Installing
 

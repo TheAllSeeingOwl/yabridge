@@ -413,7 +413,7 @@ bool Vst3Logger::log_request(
     const YaKeyswitchController::GetKeyswitchInfo& request) {
     return log_request_base(is_host_plugin, [&](auto& message) {
         message << request.instance_id
-                << ": IKeyswitchController::getKeyswitchCount(busIndex = "
+                << ": IKeyswitchController::getKeyswitchInfo(busIndex = "
                 << request.bus_index << ", channel = " << request.channel
                 << ", keySwitchIndex = " << request.key_switch_index
                 << ", &info)";
@@ -649,7 +649,7 @@ bool Vst3Logger::log_request(bool is_host_plugin,
 bool Vst3Logger::log_request(bool is_host_plugin,
                              const YaPlugView::OnFocus& request) {
     return log_request_base(is_host_plugin, [&](auto& message) {
-        message << request.owner_instance_id << ": IPlugView::onFucus(state = "
+        message << request.owner_instance_id << ": IPlugView::onFocus(state = "
                 << (request.state ? "true" : "false") << ")";
     });
 }
