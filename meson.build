@@ -1,7 +1,7 @@
 project(
   'yabridge',
   'cpp',
-  version : '6.0.0',
+  version : '6.0.1',
   meson_version : '>=0.56',
   default_options : [
     'warning_level=3',

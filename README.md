@@ -5,11 +5,12 @@
 
 > [!NOTE]
 > This is a fork of [robbert-vdh/yabridge](https://github.com/robbert-vdh/yabridge),
-> the official yabridge page. It is at version 6.0.0, with ARA 2 support for
+> the official yabridge page. It is at version 6.0.1, with ARA 2 support for
 > VST3 plugins, a long list of fixes, lower latency, newer dependencies (VST3
-> SDK 3.8.1, CLAP 1.2.11, asio 1.38.2) and a [Nix flake](#nix-flake). See the
-> [changelog](CHANGELOG.md) for what changed. The links below still point to
-> the upstream project.
+> SDK 3.8.1, CLAP 1.2.11, asio 1.38.2) and a [Nix flake](#nix-flake). It does
+> not build the 32-bit plugin host, so 32-bit Windows plugins are not supported.
+> See the [changelog](CHANGELOG.md) for what changed. The links below still
+> point to the upstream project.
 
 Yet Another way to use Windows audio plugins on Linux. Yabridge seamlessly
 supports using both 32-bit and 64-bit Windows VST2, VST3, and CLAP plugins in
@@ -166,6 +167,10 @@ Please let me know if there are any issues with other hosts.
    good to go.
 
 ### Bitbridge
+
+> [!NOTE]
+> This fork does not build or ship the 32-bit plugin host, so this section
+> does not apply to it.
 
 Yabridge can also load 32-bit Windows plugins so you can use them in your 64-bit
 Linux DAW. Yabridge will automatically detect whether a plugin is 32-bit or
@@ -733,6 +738,11 @@ plugin-specific issues.
   with a plugin's popup windows, then you can set the `YABRIDGE_NO_POPUP_FIX`
   environment variable to disable this behavior.
 
+- Calls made from the host's audio thread, such as audio processing, go to the
+  Wine plugin host through shared memory. If you suspect this causes a problem,
+  then setting the `YABRIDGE_NO_SHM_CHANNEL` environment variable sends them
+  through a socket instead, like yabridge 6.0.0 and earlier did.
+
 ## Performance tuning
 
 Running Windows plugins under Wine should have a minimal performance overhead,
@@ -923,6 +933,10 @@ another one, set `WINELOADER` or override the package:
 `pkgs.yabridge.override { wine = ...; }`.
 
 ### 32-bit bitbridge
+
+> [!NOTE]
+> This fork does not build the 32-bit plugin host in its releases or its Nix
+> flake, and does not test it.
 
 **The bitbridge functionality is not compatible and likely will never be compatible with Wine's new WoW64 build mode ([Wine #58377](https://bugs.winehq.org/show_bug.cgi?id=58377)).** If your Wine distribution does not come with a `wine64` binary, then yabridge's bitbridge will likely not work.
 

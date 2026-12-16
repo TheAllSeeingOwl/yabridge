@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.0.1] - 2026-12-16
+
+### Breaking changes
+
+- The plugin libraries and the Wine plugin host now speak protocol version 8,
+  so both have to come from 6.0.1. `yabridgectl sync` or rebuilding the Nix
+  package takes care of that. A plugin group host that is still running from
+  6.0.0 has to exit first, which happens once every host that uses it is closed.
+- The release builds no longer include the 32-bit plugin host
+  (`yabridge-host-32.exe`), and the Nix flake never built it, so this fork does
+  not support 32-bit Windows plugins. The `bitbridge` build option still
+  exists, but it is not tested.
+
+### Changed
+
+- Calls made from the host's audio thread, which is audio processing and the
+  other audio thread functions of VST2, VST3 and CLAP plugins, now reach the
+  Wine plugin host through shared memory, with a futex to wake up the other
+  side, instead of through a Unix domain socket. With a plugin that only copies
+  its input to its output, the time yabridge adds to a 64 sample block went from
+  about 19 to about 11 microseconds for VST2 and from about 21 to about 13
+  microseconds for CLAP (median over 12 and 6 alternating runs), and the rare
+  slow blocks became shorter as well. The socket stays connected, and a side
+  that waits checks it four times a second to notice when the other side has
+  gone away. Setting the `YABRIDGE_NO_SHM_CHANNEL` environment variable goes
+  back to the socket.
+
 ## [6.0.0] - 2026-12-15
 
 ### Breaking changes
