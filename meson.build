@@ -16,11 +16,6 @@ project(
 # Build options
 #
 
-# In theory yabridge should compile fine on a 32-bit system, but you will always
-# need to pass `-Dbitbridge=true`. We just make sure that we won't build
-# any 64-bit binaries in that situation.
-is_64bit_system = build_machine.cpu_family() not in ['x86', 'arm']
-with_bitbridge = get_option('bitbridge')
 with_clap = get_option('clap')
 with_winedbg = get_option('winedbg')
 with_vst3 = get_option('vst3')
@@ -30,21 +25,13 @@ with_ara = get_option('ara')
 # Compiler flags
 #
 
-# Depending on the `bitbridge` flag we'll enable building secondary 32-bit
-# host applications that can act as a bit bridge for using 32-bit Windows
-# plugins in 64-bit Linux VST hosts. The plugin will determine which host
-# application to use based on the `.dll` file it's trying to load. This setup is
-# necessary until Meson provides a way to have multiple cross-builds for a
-# single build directory: https://github.com/mesonbuild/meson/issues/5125
-
 # These variables are used to generate a `config.h` file. The library names will
-# be prefixed with `lib` and suffixed with `.so`, and the host names will be
+# be prefixed with `lib` and suffixed with `.so`, and the host name will be
 # suffixed with `.exe`.
 clap_plugin_name = 'yabridge-clap'
 vst2_plugin_name = 'yabridge-vst2'
 vst3_plugin_name = 'yabridge-vst3'
-host_name_64bit = 'yabridge-host'
-host_name_32bit = 'yabridge-host-32'
+host_name = 'yabridge-host'
 
 compiler_options = [
   '-fvisibility=hidden',
@@ -55,10 +42,6 @@ compiler_options = [
   # its own copy of Asio ends up sharing them with us. With a different Asio
   # version on the other end that crashes.
   '-DASIO_DISABLE_VISIBILITY',
-  # We use an intrinsic to force flush-to-zero. SSE2 is always enabled in x86_64
-  # CPUs, but when we're compiling the 32-bit bitbridge we need to manually add
-  # this flag.
-  '-msse2',
   # FIXME: Bitsery relies on the definitions from `<cstdint>`, which is no
   #        longer included transitively with GCC 13. This should be removed once
   #        bitsery is updated to support GCC 13.
@@ -109,10 +92,6 @@ if with_ara
   wine_compiler_options += ['-DARA_CALL=__attribute__((ms_abi))']
 endif
 
-# NOTE: GCC doesn't 8-byte align doubles in structs on x86 for ABI-compatibility
-#       reasons, but MSVC++ does. We need to force this same alignment to be
-#       ABI-compatible with 32-bit binaries created with MSVC++ on Windows.
-wine_32bit_compiler_options = wine_compiler_options + ['-m32', '-malign-double']
 wine_64bit_compiler_options = wine_compiler_options + ['-m64']
 
 # Enable addition assertions on the STL containers during debug builds. Meson
@@ -120,10 +99,6 @@ wine_64bit_compiler_options = wine_compiler_options + ['-m64']
 # debug builds.
 if get_option('buildtype') == 'debug'
   compiler_options += ['-D_GLIBCXX_DEBUG']
-endif
-
-if with_bitbridge
-  compiler_options += '-DWITH_BITBRIDGE'
 endif
 
 if with_clap
@@ -227,25 +202,7 @@ endif
 
 include_dir = include_directories('src/include', is_system : true)
 
-# These dependencies require separate linking flags for the 32-bit and 64-bit
-# versions
-
-# I honestly have no idea what the correct way is to have `dependency()` or
-# `compiler.find_dependency()` search for 32-bit versions of libraries when
-# cross-compiling. Meson also doesn't seem to respect the default linker
-# search path set by the system in `find_library()`. If anyone does know how
-# to properly do this, please let me know!
-winegcc = meson.get_compiler('cpp', native : false)
-
-if is_64bit_system
-  xcb_64bit_dep = dependency('xcb')
-endif
-if with_bitbridge
-  xcb_32bit_dep = winegcc.find_library('xcb')
-endif
-
-# These are all headers-only libraries, and thus won't require separate 32-bit
-# and 64-bit versions
+xcb_dep = dependency('xcb')
 
 asio_dep = dependency('asio', version : '>=1.38.0')
 
@@ -286,8 +243,7 @@ if with_clap
 endif
 
 # We need to build the VST3 SDK dependencies in tree because Meson won't let us
-# build both native, 32-bit cross compiled and 64-bit cross compiled
-# dependencies from a (CMake) subproject
+# build both native and cross compiled dependencies from a (CMake) subproject
 if with_vst3
   subdir('src/common/vst3')
 endif
@@ -296,7 +252,7 @@ endif
 # Binaries
 #
 # The application consists of a plugin (`libyabridge-{clap,vst2,vst3}.so`) that calls
-# a Winelib application (`yabridge-host{,-32}.exe`) that can host Windows VST2
+# a Winelib application (`yabridge-host.exe`) that can host Windows VST2
 # and VST3 plugins. These plugins can in turn be loaded from small stub
 # libraries dubbed chainloaders to avoid having to copy large plugin libraries
 # around. More information about the way these two components work together can
@@ -383,26 +339,13 @@ if with_vst3
   )
 endif
 
-if is_64bit_system
-  executable(
-    host_name_64bit,
-    host_sources,
-    native : false,
-    include_directories : include_dir,
-    dependencies : host_64bit_deps,
-    cpp_args : compiler_options + wine_64bit_compiler_options,
-    link_args : ['-m64'],
-  )
-endif
+executable(
+  host_name,
+  host_sources,
+  native : false,
+  include_directories : include_dir,
+  dependencies : host_64bit_deps,
+  cpp_args : compiler_options + wine_64bit_compiler_options,
+  link_args : ['-m64'],
+)
 
-if with_bitbridge
-  executable(
-    host_name_32bit,
-    host_sources,
-    native : false,
-    include_directories : include_dir,
-    dependencies : host_32bit_deps,
-    cpp_args : compiler_options + wine_32bit_compiler_options,
-    link_args : ['-m32'],
-  )
-endif

@@ -181,7 +181,6 @@ stdenv.mkDerivation {
   mesonFlags = [
     "--cross-file"
     "cross-wine.conf"
-    "-Dbitbridge=false"
     # Requires CMake and is unnecessary
     "-Dtomlplusplus:generate_cmake_config=false"
     (lib.mesonBool "ara" withAra)

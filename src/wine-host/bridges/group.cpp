@@ -486,25 +486,18 @@ void GroupBridge::maybe_schedule_shutdown(
 
 std::string create_logger_prefix(const fs::path& socket_path) {
     // The group socket filename will be in the format
-    // '/tmp/yabridge-group-<group_name>-<wine_prefix_id>-<architecture>.sock',
-    // where Wine prefix ID is just Wine prefix ran through `std::hash` to
-    // prevent collisions without needing complicated filenames. We want to
-    // extract the group name.
+    // '/tmp/yabridge-group-<group_name>-<wine_prefix_id>.sock', where Wine
+    // prefix ID is just Wine prefix ran through `std::hash` to prevent
+    // collisions without needing complicated filenames. We want to extract the
+    // group name.
     std::string socket_name =
         socket_path.filename().replace_extension().string();
 
     std::smatch group_match;
-    std::regex group_regexp("^yabridge-group-(.*)-[^-]+-[^-]+$",
+    std::regex group_regexp("^yabridge-group-(.*)-[^-]+$",
                             std::regex::ECMAScript);
     if (std::regex_match(socket_name, group_match, group_regexp)) {
         socket_name = group_match[1].str();
-
-#ifdef __i386__
-        // Mark 32-bit versions to avoid potential confusion caused by 32-bit
-        // and regular 64-bit group processes with the same name running
-        // alongside eachother
-        socket_name += "-x32";
-#endif
     }
 
     return "[" + socket_name + "] ";

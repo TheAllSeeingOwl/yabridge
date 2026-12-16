@@ -27,13 +27,9 @@
 #include "../configuration.h"
 #include "../plugins.h"
 
-// The plugin should always be compiled to a 64-bit version, but the host
-// application can also be 32-bit to allow using 32-bit legacy Windows VST in a
-// modern Linux VST host. Because of this we have to make sure to always use
-// 64-bit integers in places where we would otherwise use `size_t` and
-// `intptr_t`. Otherwise the binary serialization would break. The 64 <-> 32 bit
-// conversion for the 32-bit host application won't cause any issues for us
-// since we can't directly pass pointers between the plugin and the host anyway.
+// Sizes and pointer sized values go over the sockets as fixed 64-bit integers.
+// Pointers cannot be passed between the plugin and the host anyway, so these
+// only carry handles and sizes.
 using native_size_t = uint64_t;
 using native_intptr_t = int64_t;
 
@@ -62,7 +58,7 @@ constexpr size_t max_sysex_size = 1 << 24;
  * disagree about a message would otherwise misread each other's data without
  * noticing.
  */
-constexpr int yabridge_protocol_base_version = 8;
+constexpr int yabridge_protocol_base_version = 9;
 
 /**
  * The version the two sides compare. A build with ARA support has more

@@ -43,15 +43,6 @@ void* find_plugin_library(const std::string& name) {
             }
         }
 
-        if (const auto& yabridge_host_32_path =
-                search_in_path(search_path, yabridge_host_name_32bit)) {
-            const fs::path candidate =
-                yabridge_host_32_path->parent_path() / name;
-            if (fs::exists(candidate)) {
-                return dlopen(candidate.c_str(), RTLD_LAZY | RTLD_LOCAL);
-            }
-        }
-
         if (void* handle = dlopen(name.c_str(), RTLD_LAZY | RTLD_LOCAL)) {
             return handle;
         }

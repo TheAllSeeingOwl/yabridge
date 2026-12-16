@@ -474,8 +474,7 @@ Vst2EventResult passthrough_event(AEffect* plugin,
             // itself to. We have a special wrapper around the dispatch function
             // that intercepts `effEditOpen` events and creates a Win32 window
             // and then finally embeds the X11 window Wine created into this
-            // wnidow handle. Make sure to convert the window ID first to
-            // `size_t` in case this is the 32-bit host.
+            // wnidow handle. The window ID travels as a 64-bit integer.
             return reinterpret_cast<void*>(static_cast<size_t>(window_handle));
         },
         [](const AEffect&) -> void* {

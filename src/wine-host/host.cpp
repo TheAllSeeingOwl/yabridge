@@ -31,12 +31,8 @@
 #include "bridges/vst3.h"
 #endif
 
-static const std::string host_name = "yabridge host version " +
-                                     std::string(yabridge_git_version)
-#ifdef __i386__
-                                     + " (32-bit compatibility mode)"
-#endif
-    ;
+static const std::string host_name =
+    "yabridge host version " + std::string(yabridge_git_version);
 
 /**
  * This is the universal plugin host application. This can either load an
@@ -66,21 +62,10 @@ int YABRIDGE_EXPORT
     const bool is_group_host = (argc >= 3 && strcmp(argv[1], "group") == 0);
     if (!(is_group_host || argc >= 5)) {
         std::cerr << host_name << std::endl;
-        std::cerr << "Usage: "
-#ifdef __i386__
-                  << yabridge_host_name_32bit
-#else
-                  << yabridge_host_name
-#endif
-                  << " <plugin_type> <plugin_location> "
+        std::cerr << "Usage: " << yabridge_host_name << " <plugin_type> <plugin_location> "
                      "<endpoint_base_directory> <parent_pid>"
                   << std::endl;
-        std::cerr << "       "
-#ifdef __i386__
-                  << yabridge_host_name_32bit
-#else
-                  << yabridge_host_name
-#endif
+        std::cerr << "       " << yabridge_host_name
                   << " group <unix_domain_socket>" << std::endl;
 
         return 1;

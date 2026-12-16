@@ -18,13 +18,7 @@
 
 #include <ghc/filesystem.hpp>
 
-// Utilities and tags for plugin types and architectures
-
-/**
- * A tag to differentiate between 32 and 64-bit `.dll` files, used to determine
- * which host application to use.
- */
-enum class LibArchitecture { dll_32, dll_64 };
+// Utilities and tags for plugin types
 
 /**
  * A tag to differentiate between different plugin types.
@@ -45,17 +39,18 @@ void serialize(S& s, PluginType& plugin_type) {
 }
 
 /**
- * Determine the architecture of a `.dll` file based on the file header.
+ * Check, based on the file header, that a `.dll` file is a 64-bit Windows
+ * library. Yabridge only supports 64-bit plugins.
  *
  * See https://docs.microsoft.com/en-us/windows/win32/debug/pe-format for more
  * information on the PE32 format.
  *
  * @param path The path to the .dll file we're going to check.
  *
- * @return The detected architecture.
- * @throw std::runtime_error If the file is not a .dll file.
+ * @throw std::runtime_error If the file is not a .dll file, or if it is not a
+ *   64-bit library. The message says which.
  */
-LibArchitecture find_dll_architecture(const ghc::filesystem::path&);
+void check_dll_architecture(const ghc::filesystem::path&);
 
 PluginType plugin_type_from_string(const std::string& plugin_type) noexcept;
 std::string plugin_type_to_string(const PluginType& plugin_type);

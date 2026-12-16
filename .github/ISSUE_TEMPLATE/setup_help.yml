@@ -79,13 +79,6 @@ body:
       options: ["VST2", "VST3", "both VST2 and VST3"]
     validations:
       required: false
-  - type: dropdown
-    id: plugin-arch
-    attributes:
-      label: Plugin architecture
-      options: ["64-bit", "32-bit", "both 64-bit and 32-bit"]
-    validations:
-      required: false
   - type: input
     id: host
     attributes:

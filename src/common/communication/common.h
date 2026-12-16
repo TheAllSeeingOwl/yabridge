@@ -144,11 +144,8 @@ inline void write_object(Socket& socket,
 
     // Tell the other side how large the object is so it can prepare a buffer
     // large enough before sending the data
-    // NOTE: We're writing these sizes as a 64 bit integers, **not** as pointer
-    //       sized integers. This is to provide compatibility with the 32-bit
-    //       bit bridge. This won't make any function difference aside from the
-    //       32-bit host application having to convert between 64 and 32 bit
-    //       integers.
+    // NOTE: These sizes are written as fixed 64-bit integers, not as pointer
+    //       sized integers, like everything else that goes over the sockets.
     //
     // The length and the object go out in a single gathered write. As two
     // writes they cost two system calls for every message, and the other side

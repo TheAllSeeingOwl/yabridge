@@ -46,8 +46,8 @@ namespace fs = ghc::filesystem;
 // Even though the new VST3 module format where everything's inside of a bundle
 // is not particularly common, it is the only standard for Linux and that's what
 // we'll use. The installation format for yabridge will thus have the Windows
-// plugin symlinked to either the `x86_64-win` or the `x86-win` directory inside
-// of the bundle, even if it does not come in a bundle itself.
+// plugin symlinked to the `x86_64-win` directory inside of the bundle, even if
+// it does not come in a bundle itself.
 
 // These plugin libraries can be used in one of two ways: they can either be
 // loaded directly (the yabridge <4.0 way), or they can be loaded indirectly

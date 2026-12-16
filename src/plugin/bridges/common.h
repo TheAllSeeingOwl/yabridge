@@ -113,7 +113,7 @@ class PluginBridge {
           // This works for both individual files (VST2 and CLAP) and entire
           // directories (VST3)
           config_(load_config_for(plugin_path)),
-          info_(plugin_type, plugin_path, config_.vst3_prefer_32bit),
+          info_(plugin_type, plugin_path),
           sockets_(create_socket_instance(io_context_, info_)),
           generic_logger_(Logger::create_from_environment(
               create_logger_prefix(sockets_.base_dir_))),
@@ -219,9 +219,6 @@ class PluginBridge {
         std::stringstream init_msg;
 
         init_msg << "Initializing yabridge version " << yabridge_git_version
-#ifdef __i386__
-                 << " (32-bit build)"
-#endif
                  << std::endl;
         init_msg << "library:       '" << get_this_file_location().string()
                  << "'" << std::endl;
@@ -352,14 +349,6 @@ class PluginBridge {
         } else {
             init_msg << "individually";
         }
-        switch (info_.plugin_arch_) {
-            case LibArchitecture::dll_32:
-                init_msg << ", 32-bit";
-                break;
-            case LibArchitecture::dll_64:
-                init_msg << ", 64-bit";
-                break;
-        }
         init_msg << "'" << std::endl;
 
         init_msg << "other options: ";
@@ -383,9 +372,6 @@ class PluginBridge {
         }
         if (config_.hide_daw) {
             other_options.push_back("hack: hide DAW name");
-        }
-        if (config_.vst3_prefer_32bit) {
-            other_options.push_back("vst3: prefer 32-bit");
         }
         if (!other_options.empty()) {
             init_msg << join_quoted_strings(other_options) << std::endl;
@@ -411,9 +397,6 @@ class PluginBridge {
         // Include a list of enabled compile-tiem features, mostly to make debug
         // logs more useful
         init_msg << "Enabled features:" << std::endl;
-#ifdef WITH_BITBRIDGE
-        init_msg << "- bitbridge support" << std::endl;
-#endif
 #ifdef WITH_CLAP
         init_msg << "- CLAP support" << std::endl;
 #endif
@@ -423,8 +406,7 @@ class PluginBridge {
 #ifdef WITH_VST3
         init_msg << "- VST3 support" << std::endl;
 #endif
-#if !(defined(WITH_BITBRIDGE) || defined(WITH_CLAP) || \
-      defined(WITH_WINEDBG) || defined(WITH_VST3))
+#if !(defined(WITH_CLAP) || defined(WITH_WINEDBG) || defined(WITH_VST3))
         init_msg << "  <none>" << std::endl;
 #endif
         init_msg << std::endl;

@@ -29,8 +29,6 @@
  *   the yabridge plugin bridges themselves. We'll search in `$PATH`, followed
  *   by `${XDG_DATA_HOME:-$HOME/.local/share}/yabridge`. If that file exists and
  *   the target plugin library exists right next to it, then we'll use that.
- * - For compatibility with 32-bit only builds of yabridge, we'll repeat this
- *   process for `yabridge-host-32.exe`.
  * - When those don't exist, we'll try to `dlopen()` the file directly. This
  *   will use the correct path for the system.
  * - If we still can't find the file, we'll do one last scan through common lib

@@ -34,8 +34,7 @@ namespace fs = ghc::filesystem;
 // docstrings for the corresponding fields for more information on what we're
 // actually doing here.
 fs::path find_plugin_library(const fs::path& this_plugin_path,
-                             PluginType plugin_type,
-                             bool prefer_32bit_vst3);
+                             PluginType plugin_type);
 fs::path normalize_plugin_path(const fs::path& windows_library_path,
                                PluginType plugin_type);
 std::variant<OverridenWinePrefix, fs::path, DefaultWinePrefix> find_wine_prefix(
@@ -43,23 +42,24 @@ std::variant<OverridenWinePrefix, fs::path, DefaultWinePrefix> find_wine_prefix(
     const fs::path& windows_library_link_path);
 
 PluginInfo::PluginInfo(PluginType plugin_type,
-                       const ghc::filesystem::path& plugin_path,
-                       bool prefer_32bit_vst3)
+                       const ghc::filesystem::path& plugin_path)
     : plugin_type_(plugin_type),
       native_library_path_(plugin_path),
       // As explained in the docstring, this is the actual Windows library. For
       // VST3 plugins that come in a module we should be loading that module
       // instead of the `.vst3` file within in, which is where
       // `windows_plugin_path` comes in.
-      windows_library_link_path_(find_plugin_library(native_library_path_,
-                                                     plugin_type,
-                                                     prefer_32bit_vst3)),
+      windows_library_link_path_(
+          find_plugin_library(native_library_path_, plugin_type)),
       windows_library_path_(fs::canonical(windows_library_link_path_)),
-      plugin_arch_(find_dll_architecture(windows_library_path_)),
       windows_plugin_path_(
           normalize_plugin_path(windows_library_path_, plugin_type)),
       wine_prefix_(find_wine_prefix(windows_plugin_path_,
-                                    windows_library_link_path_)) {}
+                                    windows_library_link_path_)) {
+    // Yabridge only has a 64-bit plugin host, so a 32-bit plugin is refused
+    // here with a message that says so
+    check_dll_architecture(windows_library_path_);
+}
 
 ProcessEnvironment PluginInfo::create_host_env() const {
     ProcessEnvironment env(environ);
@@ -176,8 +176,7 @@ static fs::path with_extension_as_on_disk(const fs::path& path) {
 }
 
 fs::path find_plugin_library(const fs::path& this_plugin_path,
-                             PluginType plugin_type,
-                             bool prefer_32bit_vst3) {
+                             PluginType plugin_type) {
     // NOTE: For VST3 and CLAP plugins we only consider lower case extensions,
     //       and yabridgectl also ignores upper and mixed case versions of
     //       those. A VST2 plugin's `.dll` extension can be written in any
@@ -272,37 +271,27 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
             // Finding the Windows plugin consists of two steps because
             // Steinberg changed the format around:
             // - First we'll find the plugin in the VST3 bundle created by
-            //   yabridgectl in `~/.vst3/yabridge`. The plugin can be either
-            //   32-bit or 64-bit. If both exist, then we'll take the 64-bit
-            //   version, unless the `vst3_prefer_32bit` yabridge.toml option
-            //   has been enabled for this plugin.
+            //   yabridgectl in `~/.vst3/yabridge`. Only the 64-bit
+            //   `x86_64-win` module is used.
             // - After that we'll resolve the symlink to the module in the Wine
             //   prefix, and then we'll have to figure out if this module is an
             //   old style standalone module (< 3.6.10) or if it's inside of
             //   a bundle (>= 3.6.10)
-            const fs::path candidate_path_64bit =
+            const fs::path candidate_path =
                 bundle_home / "Contents" / "x86_64-win" / win_module_name;
-            const fs::path candidate_path_32bit =
-                bundle_home / "Contents" / "x86-win" / win_module_name;
 
             // After this we'll have to use `normalize_plugin_path()` to get the
             // actual module entry point in case the plugin is using a VST
             // 3.6.10 style bundle, because we need to inspect that for the
-            // _actual_ (with yabridgectl `x86_64-win` should only contain a
-            // 64-bit plugin and `x86-win` should only contain a 32-bit plugin,
-            // but you never know!)
-            // NOLINTNEXTLINE(bugprone-branch-clone)
-            if (prefer_32bit_vst3 && fs::exists(candidate_path_32bit)) {
-                return candidate_path_32bit;
-            } else if (fs::exists(candidate_path_64bit)) {
-                return candidate_path_64bit;
-            } else if (fs::exists(candidate_path_32bit)) {
-                return candidate_path_32bit;
+            // _actual_ module.
+            if (fs::exists(candidate_path)) {
+                return candidate_path;
             }
 
             throw std::runtime_error(
                 "'" + bundle_home.string() +
-                "' does not contain a Windows VST3 module. Use yabridgectl to "
+                "' does not contain a 64-bit Windows VST3 module in "
+                "`Contents/x86_64-win`. Use yabridgectl to "
                 "set up yabridge for VST3 plugins or check the readme "
                 "for the correct format.");
         } break;
@@ -430,12 +419,8 @@ std::string create_logger_prefix(const fs::path& endpoint_base_dir) {
     return "[" + endpoint_name + "] ";
 }
 
-fs::path find_plugin_host(const ghc::filesystem::path& this_plugin_path,
-                          LibArchitecture plugin_arch) {
-    auto host_name = yabridge_host_name;
-    if (plugin_arch == LibArchitecture::dll_32) {
-        host_name = yabridge_host_name_32bit;
-    }
+fs::path find_plugin_host(const ghc::filesystem::path& this_plugin_path) {
+    const auto host_name = yabridge_host_name;
 
     // If our `.so` file is a symlink, then search for the host in the directory
     // of the file that symlink points to
@@ -456,22 +441,12 @@ fs::path find_plugin_host(const ghc::filesystem::path& this_plugin_path,
 
 ghc::filesystem::path generate_group_endpoint(
     const std::string& group_name,
-    const ghc::filesystem::path& wine_prefix,
-    const LibArchitecture architecture) {
+    const ghc::filesystem::path& wine_prefix) {
     std::ostringstream socket_name;
     socket_name << "yabridge-group-" << group_name << "-"
                 << std::to_string(
                        std::hash<std::string>{}(wine_prefix.string()))
-                << "-";
-    switch (architecture) {
-        case LibArchitecture::dll_32:
-            socket_name << "x32";
-            break;
-        case LibArchitecture::dll_64:
-            socket_name << "x64";
-            break;
-    }
-    socket_name << ".sock";
+                << ".sock";
 
     return get_temporary_directory() / socket_name.str();
 }

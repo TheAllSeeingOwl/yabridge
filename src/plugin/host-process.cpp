@@ -112,8 +112,7 @@ IndividualHost::IndividualHost(asio::io_context& io_context,
                                const HostRequest& host_request)
     : HostProcess(io_context, sockets),
       plugin_info_(plugin_info),
-      host_path_(find_plugin_host(plugin_info.native_library_path_,
-                                  plugin_info.plugin_arch_)),
+      host_path_(find_plugin_host(plugin_info.native_library_path_)),
       handle_(launch_host(
           host_path_,
           {
@@ -173,8 +172,7 @@ GroupHost::GroupHost(asio::io_context& io_context,
                      const HostRequest& host_request)
     : HostProcess(io_context, sockets),
       plugin_info_(plugin_info),
-      host_path_(find_plugin_host(plugin_info.native_library_path_,
-                                  plugin_info.plugin_arch_)) {
+      host_path_(find_plugin_host(plugin_info.native_library_path_)) {
     // When using plugin groups, we'll first try to connect to an existing group
     // host process and ask it to host our plugin. If no such process exists,
     // then we'll start a new process. In the event that multiple yabridge
@@ -185,8 +183,7 @@ GroupHost::GroupHost(asio::io_context& io_context,
     // process is now listening on it.
     const fs::path endpoint_base_dir = sockets.base_dir_;
     const fs::path group_socket_path = generate_group_endpoint(
-        *config.group, plugin_info.normalize_wine_prefix(),
-        plugin_info.plugin_arch_);
+        *config.group, plugin_info.normalize_wine_prefix());
     const auto connect = [&io_context, host_request, endpoint_base_dir,
                           group_socket_path]() {
         asio::local::stream_protocol::socket group_socket(io_context);

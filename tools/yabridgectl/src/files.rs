@@ -20,13 +20,10 @@ use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::config::{
-    Config, YabridgeFiles, yabridge_clap_home, yabridge_vst2_home, yabridge_vst3_home,
-};
+use crate::config::{Config, yabridge_clap_home, yabridge_vst2_home, yabridge_vst3_home};
 use crate::symbols::parse_pe32_binary;
 use crate::util::get_file_type;
 
@@ -44,6 +41,9 @@ pub struct SearchResults {
     /// `.dll` files skipped over during the search. Used for printing statistics and shown when
     /// running `yabridgectl sync --verbose`.
     pub skipped_files: Vec<PathBuf>,
+    /// 32-bit plugins found during the search. Yabridge only supports 64-bit plugins, so these are
+    /// not set up. `yabridgectl sync` reports them.
+    pub unsupported_files: Vec<PathBuf>,
 
     /// Absolute paths to any `.so` files inside of the directory, and whether they're a symlink or
     /// a regular file.
@@ -94,13 +94,11 @@ pub enum Plugin {
     Clap(ClapPlugin),
 }
 
-/// VST2 plugins we found during a search along with their architecture.
+/// VST2 plugins we found during a search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vst2Plugin {
     /// The absolute path to the VST2 plugin's `.dll` file.
     pub path: PathBuf,
-    /// The architecture of the VST2 plugin.
-    pub architecture: LibArchitecture,
     /// The subdirectory within the plugins directory the orignal plugin was in. If this could not
     /// be detected then this will be `None`.
     pub subdirectory: Option<PathBuf>,
@@ -111,22 +109,16 @@ pub struct Vst2Plugin {
 pub struct Vst3Module {
     /// The absolute path to the actual VST3 module and its type.
     pub module: Vst3ModuleType,
-    /// The architecture of the VST3 module.
-    pub architecture: LibArchitecture,
     /// The subdirectory within the plugins directory the orignal module was in. If this could not
     /// be detected then this will be `None`.
     pub subdirectory: Option<PathBuf>,
 }
 
-/// CLAP plugins we found during a search along with their architecture.
+/// CLAP plugins we found during a search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClapPlugin {
     /// The absolute path to the Windows CLAP plugin's `.clap` file.
     pub path: PathBuf,
-    /// The architecture of the CLAP plugin. This is supposed to be only the native architecture (no
-    /// official x86 support), but we'll keep track of it anyways for consistency with other
-    /// formats.
-    pub architecture: LibArchitecture,
     /// The subdirectory within the plugins directory the orignal plugin was in. If this could not
     /// be detected then this will be `None`.
     pub subdirectory: Option<PathBuf>,
@@ -206,7 +198,7 @@ impl Vst3Module {
             Vst3ModuleType::Legacy(path) => path.to_owned(),
             Vst3ModuleType::Bundle(bundle_home) => {
                 let mut path = bundle_home.join("Contents");
-                path.push(self.architecture.vst_arch());
+                path.push(VST3_WINDOWS_ARCH_DIR);
                 path.push(self.original_module_name());
 
                 path
@@ -257,10 +249,8 @@ impl Vst3Module {
     }
 
     /// Get the path to the renamed `plugin.so` file in `~/.vst3` corresponding to the bridged
-    /// version of this module. The path here depends on whether we're using a 32-bit or 64-bit
-    /// version of yabridge. If the configuration is not given (for instance, becuase yabridge is
-    /// not set up properly) we'll assume the module should be 64-bit.
-    pub fn target_native_module_path(&self, files: Option<&YabridgeFiles>) -> PathBuf {
+    /// version of this module.
+    pub fn target_native_module_path(&self) -> PathBuf {
         let native_module_name = match &self.module {
             Vst3ModuleType::Legacy(path) | Vst3ModuleType::Bundle(path) => path
                 .with_extension("so")
@@ -271,16 +261,7 @@ impl Vst3Module {
 
         let mut path = self.target_bundle_home();
         path.push("Contents");
-
-        #[allow(clippy::wildcard_in_or_patterns)]
-        match files.and_then(|c| c.vst3_chainloader.as_ref()) {
-            Some((_, LibArchitecture::Lib32)) => path.push("i386-linux"),
-            // NOTE: We'll always fall back to this if `libyabridge-chainloader-vst3.so` is not
-            //       found, just so we cannot get any errors during `yabridgectl status` even if
-            //       yabridge is not set up correctly.
-            Some((_, LibArchitecture::Lib64)) | _ => path.push("x86_64-linux"),
-        }
-
+        path.push("x86_64-linux");
         path.push(native_module_name);
         path
     }
@@ -290,7 +271,7 @@ impl Vst3Module {
     pub fn target_windows_module_path(&self) -> PathBuf {
         let mut path = self.target_bundle_home();
         path.push("Contents");
-        path.push(self.architecture.vst_arch());
+        path.push(VST3_WINDOWS_ARCH_DIR);
         path.push(self.original_module_name());
         path
     }
@@ -356,30 +337,26 @@ impl ClapPlugin {
     }
 }
 
-/// The architecture of a library file (either `.dll` or `.so` depending on the context). Needed so
-/// we can create a merged bundle for VST3 plugins.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Copy)]
-pub enum LibArchitecture {
-    Lib32,
-    Lib64,
+/// The directory inside of a VST3 bundle that holds the 64-bit Windows module. See
+/// https://developer.steinberg.help/display/VST/Plug-in+Format+Structure#PluginFormatStructure-FortheWindowsplatform.
+const VST3_WINDOWS_ARCH_DIR: &str = "x86_64-win";
+
+/// What a file turned out to be during the search.
+enum Candidate<T> {
+    /// A plugin of the format being searched for.
+    Plugin(T),
+    /// A plugin of that format, but a 32-bit one. Yabridge only supports 64-bit plugins.
+    Unsupported(PathBuf),
+    /// Not a plugin of that format.
+    Skipped(PathBuf),
 }
 
-impl Display for LibArchitecture {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self {
-            LibArchitecture::Lib32 => write!(f, "32-bit"),
-            LibArchitecture::Lib64 => write!(f, "64-bit"),
-        }
-    }
-}
-
-impl LibArchitecture {
-    /// Get the corresponding VST3 architecture directory name. See
-    /// https://developer.steinberg.help/display/VST/Plug-in+Format+Structure#PluginFormatStructure-FortheWindowsplatform.
-    pub fn vst_arch(&self) -> &str {
-        match &self {
-            LibArchitecture::Lib32 => "x86-win",
-            LibArchitecture::Lib64 => "x86_64-win",
+impl<T> Candidate<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Candidate<U> {
+        match self {
+            Candidate::Plugin(plugin) => Candidate::Plugin(f(plugin)),
+            Candidate::Unsupported(path) => Candidate::Unsupported(path),
+            Candidate::Skipped(path) => Candidate::Skipped(path),
         }
     }
 }
@@ -390,7 +367,6 @@ impl SearchResults {
     pub fn installation_status(
         &self,
         config: &Config,
-        files: Option<&YabridgeFiles>,
     ) -> BTreeMap<PathBuf, (&Plugin, Option<NativeFile>)> {
         let so_files: HashMap<&Path, &NativeFile> = self
             .so_files
@@ -429,7 +405,7 @@ impl SearchResults {
                     vst3_module.original_path().to_owned(),
                     (
                         plugin,
-                        get_file_type(vst3_module.target_native_module_path(files)),
+                        get_file_type(vst3_module.target_native_module_path()),
                     ),
                 ),
                 Plugin::Clap(clap_plugin) => (
@@ -620,37 +596,29 @@ impl SearchIndex {
         const CLAP_ENTRY_POINTS: [&str; 1] = ["clap_entry"];
 
         // We'll have to figure out which `.dll` files are VST2 plugins and which should be skipped
-        // by checking whether the file contains one of the VST2 entry point functions. This vector
-        // will contain an `Err(path)` if `path` was not a valid VST2 plugin.
-        let is_vst2_plugin: Vec<Result<Vst2Plugin, PathBuf>> = self
+        // by checking whether the file contains one of the VST2 entry point functions. 32-bit
+        // plugins are kept apart, since yabridge only supports 64-bit plugins.
+        let is_vst2_plugin: Vec<Candidate<Vst2Plugin>> = self
             .dll_files
             .into_par_iter()
             .map(|(path, subdirectory)| {
                 let info = parse_pe32_binary(&path)?;
-                let architecture = if info.is_64_bit {
-                    LibArchitecture::Lib64
-                } else {
-                    LibArchitecture::Lib32
-                };
-
-                if info
+                if !info
                     .exports
                     .into_iter()
                     .any(|symbol| VST2_ENTRY_POINTS.contains(&symbol.as_str()))
                 {
-                    Ok(Ok(Vst2Plugin {
-                        path,
-                        architecture,
-                        subdirectory,
-                    }))
+                    Ok(Candidate::Skipped(path))
+                } else if !info.is_64_bit {
+                    Ok(Candidate::Unsupported(path))
                 } else {
-                    Ok(Err(path))
+                    Ok(Candidate::Plugin(Vst2Plugin { path, subdirectory }))
                 }
             })
             // Make parsing failures non-fatal. People somehow extract these `__MACOSX` and other
             // junk files from zip files containing Windows plugins created on macOS to their plugin
             // directories (how does such a thing even happen in the first place?)
-            .filter_map(|result: Result<Result<Vst2Plugin, PathBuf>>| match result {
+            .filter_map(|result: Result<Candidate<Vst2Plugin>>| match result {
                 Ok(result) => Some(result),
                 Err(err) => {
                     eprintln!("WARNING: Skipping file during scan: {err:#}\n");
@@ -661,24 +629,21 @@ impl SearchIndex {
 
         // We need to do the same thing with VST3 plugins. The added difficulty here is that we have
         // to figure out of the `.vst3` file is a legacy standalone VST3 module, or part of a VST
-        // 3.6.10 bundle. We also need to know the plugin's architecture because we're going to
-        // create a univeral VST3 bundle.
-        let is_vst3_module: Vec<Result<Vst3Module, PathBuf>> = self
+        // 3.6.10 bundle.
+        let is_vst3_module: Vec<Candidate<Vst3Module>> = self
             .vst3_files
             .into_par_iter()
             .map(|(module_path, subdirectory)| {
                 let info = parse_pe32_binary(&module_path)?;
-                let architecture = if info.is_64_bit {
-                    LibArchitecture::Lib64
-                } else {
-                    LibArchitecture::Lib32
-                };
-
                 if info
                     .exports
                     .into_iter()
                     .any(|symbol| VST3_ENTRY_POINTS.contains(&symbol.as_str()))
                 {
+                    if !info.is_64_bit {
+                        return Ok(Candidate::Unsupported(module_path));
+                    }
+
                     // Now we'll have to figure out if the plugin is part of a VST 3.6.10 style
                     // bundle or a legacy `.vst3` DLL file. A WIndows VST3 bundle contains at least
                     // `<plugin_name>.vst3/Contents/<architecture_string>/<plugin_name>.vst3`, so
@@ -696,7 +661,7 @@ impl SearchIndex {
                             // a bundle
                             let mut reconstructed_path = path.join(module_name);
                             reconstructed_path.push("Contents");
-                            reconstructed_path.push(architecture.vst_arch());
+                            reconstructed_path.push(VST3_WINDOWS_ARCH_DIR);
                             reconstructed_path.push(module_name);
 
                             reconstructed_path.exists()
@@ -730,17 +695,16 @@ impl SearchIndex {
                         (Vst3ModuleType::Legacy(module_path), subdirectory)
                     };
 
-                    Ok(Ok(Vst3Module {
+                    Ok(Candidate::Plugin(Vst3Module {
                         module,
-                        architecture,
                         subdirectory,
                     }))
                 } else {
-                    Ok(Err(module_path))
+                    Ok(Candidate::Skipped(module_path))
                 }
             })
             // See above
-            .filter_map(|result: Result<Result<Vst3Module, PathBuf>>| match result {
+            .filter_map(|result: Result<Candidate<Vst3Module>>| match result {
                 Ok(result) => Some(result),
                 Err(err) => {
                     eprintln!("WARNING: Skipping file during scan: {err:#}\n");
@@ -750,33 +714,25 @@ impl SearchIndex {
             .collect();
 
         // Same for CLAP plugins
-        let is_clap_plugin: Vec<Result<ClapPlugin, PathBuf>> = self
+        let is_clap_plugin: Vec<Candidate<ClapPlugin>> = self
             .clap_files
             .into_par_iter()
             .map(|(path, subdirectory)| {
                 let info = parse_pe32_binary(&path)?;
-                let architecture = if info.is_64_bit {
-                    LibArchitecture::Lib64
-                } else {
-                    LibArchitecture::Lib32
-                };
-
-                if info
+                if !info
                     .exports
                     .into_iter()
                     .any(|symbol| CLAP_ENTRY_POINTS.contains(&symbol.as_str()))
                 {
-                    Ok(Ok(ClapPlugin {
-                        path,
-                        architecture,
-                        subdirectory,
-                    }))
+                    Ok(Candidate::Skipped(path))
+                } else if !info.is_64_bit {
+                    Ok(Candidate::Unsupported(path))
                 } else {
-                    Ok(Err(path))
+                    Ok(Candidate::Plugin(ClapPlugin { path, subdirectory }))
                 }
             })
             // See above
-            .filter_map(|result: Result<Result<ClapPlugin, PathBuf>>| match result {
+            .filter_map(|result: Result<Candidate<ClapPlugin>>| match result {
                 Ok(result) => Some(result),
                 Err(err) => {
                     eprintln!("WARNING: Skipping file during scan: {err:#}\n");
@@ -787,28 +743,26 @@ impl SearchIndex {
 
         let mut plugins: Vec<Plugin> = Vec::new();
         let mut skipped_files: Vec<PathBuf> = Vec::new();
-        for dandidate in is_vst2_plugin {
-            match dandidate {
-                Ok(plugin) => plugins.push(Plugin::Vst2(plugin)),
-                Err(path) => skipped_files.push(path),
-            }
+        let mut unsupported_files: Vec<PathBuf> = Vec::new();
+        let mut sort = |candidate: Candidate<Plugin>| match candidate {
+            Candidate::Plugin(plugin) => plugins.push(plugin),
+            Candidate::Unsupported(path) => unsupported_files.push(path),
+            Candidate::Skipped(path) => skipped_files.push(path),
+        };
+        for candidate in is_vst2_plugin {
+            sort(candidate.map(Plugin::Vst2));
         }
         for candidate in is_vst3_module {
-            match candidate {
-                Ok(module) => plugins.push(Plugin::Vst3(module)),
-                Err(path) => skipped_files.push(path),
-            }
+            sort(candidate.map(Plugin::Vst3));
         }
         for candidate in is_clap_plugin {
-            match candidate {
-                Ok(module) => plugins.push(Plugin::Clap(module)),
-                Err(path) => skipped_files.push(path),
-            }
+            sort(candidate.map(Plugin::Clap));
         }
 
         Ok(SearchResults {
             plugins,
             skipped_files,
+            unsupported_files,
             so_files: self.so_files,
         })
     }

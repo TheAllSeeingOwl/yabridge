@@ -63,17 +63,12 @@ struct PluginInfo {
      * @param plugin_path The path to the **native** plugin library `.so` file.
      *   This is used to determine the path to the Windows plugin library we
      *   should load.
-     * @param prefer_32bit_vst3 If there's both a 64-bit and a 32-bit Windows
-     *   VST3 module in the same bundle, then setting this to true will cause
-     *   the 32-bit version to be used instead of the 64-bit version.
      *
      * @throw std::runtime_error If we cannot find a corresponding Windows
-     *   plugin. The error message contains a human readable description of what
-     *   went wrong.
+     *   plugin, or if it is a 32-bit plugin. The error message contains a human
+     *   readable description of what went wrong.
      */
-    PluginInfo(PluginType plugin_type,
-               const ghc::filesystem::path& plugin_path,
-               bool prefer_32bit_vst3 = false);
+    PluginInfo(PluginType plugin_type, const ghc::filesystem::path& plugin_path);
 
     /**
      * Create the environment for the plugin host based on `wine_prefix_`. If
@@ -128,21 +123,19 @@ struct PluginInfo {
      * The path to the Windows library (`.dll` or `.vst3`, not to be confused
      * with a `.vst3` bundle) that we're targeting. This should **not** be
      * passed to the plugin host and `windows_plugin_path_` should be used
-     * instead. We store this intermediate value so we can determine the
-     * plugin's architecture.
+     * instead. We store this intermediate value so we can check that this is a
+     * 64-bit plugin.
      */
     const ghc::filesystem::path windows_library_path_;
 
    public:
-    const LibArchitecture plugin_arch_;
-
     /**
      * The path to the plugin (`.dll` or module) we're going to in the Wine
      * plugin host.
      *
      * For VST2 plugins this will be a `.dll` file. For VST3 plugins this is
      * normally a directory called `MyPlugin.vst3` that contains
-     * `MyPlugin.vst3/Contents/x86-win/MyPlugin.vst3`, but there's also an older
+     * `MyPlugin.vst3/Contents/x86_64-win/MyPlugin.vst3`, but there's also an older
      * deprecated (but still ubiquitous) format where the top level
      * `MyPlugin.vst3` is not a directory but a .dll file. This points to either
      * of those things, and then `VST3::Hosting::Win32Module::create()` will be
@@ -195,8 +188,7 @@ std::string create_logger_prefix(
     const ghc::filesystem::path& endpoint_base_dir);
 
 /**
- * Finds the Wine plugin host (either `yabridge-host.exe` or
- * `yabridge-host-32.exe` depending on the plugin). For this we will search in
+ * Finds the Wine plugin host, `yabridge-host.exe`. For this we will search in
  * two places:
  *
  *   1. Alongside libyabridge-{clap,vst2,vst3}.so if the file got symlinked.
@@ -208,38 +200,31 @@ std::string create_logger_prefix(
  *
  * @param this_plugin_path The path to the `.so` file this code is being run
  *   from.
- * @param plugin_arch The architecture of the plugin, either 64-bit or 32-bit.
- *   Used to determine which host application to use, if available.
  *
  * @return The a path to the VST host, if found.
  * @throw std::runtime_error If the Wine plugin host could not be found.
  */
 ghc::filesystem::path find_plugin_host(
-    const ghc::filesystem::path& this_plugin_path,
-    LibArchitecture plugin_arch);
+    const ghc::filesystem::path& this_plugin_path);
 
 /**
- * Generate the group socket endpoint name used based on the name of the group,
- * the Wine prefix in use and the plugin architecture. The resulting format is
- * in the form
- * `/run/user/<uid>/yabridge-group-<group_name>-<wine_prefix_id>-<architecture>.sock`.
- * In this socket name the `wine_prefix_id` is a numerical hash based on the
- * Wine prefix in use. This way the same group name can be used for multiple
- * Wine prefixes and for both 32 and 64 bit plugins without clashes.
+ * Generate the group socket endpoint name used based on the name of the group
+ * and the Wine prefix in use. The resulting format is in the form
+ * `/run/user/<uid>/yabridge-group-<group_name>-<wine_prefix_id>.sock`. In this
+ * socket name the `wine_prefix_id` is a numerical hash based on the Wine prefix
+ * in use. This way the same group name can be used for multiple Wine prefixes
+ * without clashes.
  *
  * @param group_name The name of the plugin group.
  * @param wine_prefix The name of the Wine prefix in use. This should be
  *   obtained from `PluginInfo::normalize_wine_prefix()`.
- * @param architecture The architecture the plugin is using, since 64-bit
- *   processes can't host 32-bit plugins and the other way around.
  *
  * @return A socket endpoint path that corresponds to the format described
  *   above.
  */
 ghc::filesystem::path generate_group_endpoint(
     const std::string& group_name,
-    const ghc::filesystem::path& wine_prefix,
-    const LibArchitecture architecture);
+    const ghc::filesystem::path& wine_prefix);
 
 /**
  * Load the configuration that belongs to a copy of or symlink to

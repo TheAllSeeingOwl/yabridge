@@ -26,8 +26,7 @@ use std::path::{Path, PathBuf};
 use which::which;
 use xdg::BaseDirectories;
 
-use crate::files::{self, LibArchitecture, SearchResults};
-use crate::util;
+use crate::files::{self, SearchResults};
 
 /// The name of the config file, relative to `$XDG_CONFIG_HOME/YABRIDGECTL_PREFIX`.
 pub const CONFIG_FILE_NAME: &str = "config.toml";
@@ -43,10 +42,6 @@ pub const VST2_CHAINLOADER_NAME: &str = "libyabridge-chainloader-vst2.so";
 pub const VST3_CHAINLOADER_NAME: &str = "libyabridge-chainloader-vst3.so";
 /// The name of the script we're going to run to verify that everything's working correctly.
 pub const YABRIDGE_HOST_EXE_NAME: &str = "yabridge-host.exe";
-/// The 32-bit verison of `YABRIDGE_HOST_EXE_NAME`. If `~/.wine` was somehow created with
-/// `WINEARCH=win32` set, then it won't be possible to run the 64-bit `yabridge-host.exe` in there.
-/// In that case we'll just run the 32-bit version isntead, if it exists.
-pub const YABRIDGE_HOST_32_EXE_NAME: &str = "yabridge-host-32.exe";
 /// The name of the XDG base directory prefix for yabridge's own files, relative to
 /// `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME`.
 const YABRIDGE_PREFIX: &str = "yabridge";
@@ -141,28 +136,18 @@ pub struct KnownConfig {
 pub struct YabridgeFiles {
     /// The path to `libyabridge-chainloader-vst2.so` we should use.
     pub vst2_chainloader: PathBuf,
-    /// The file's architecture is used only for display purposes in `yabridgectl status`.
-    pub vst2_chainloader_arch: LibArchitecture,
     /// The path to `libyabridge-chainloader-vst3.so` we should use, if yabridge has been compiled
-    /// with VST3 support. We need to know if it's a 32-bit or a 64-bit library so we can properly
-    /// set up the merged VST3 bundles.
-    pub vst3_chainloader: Option<(PathBuf, LibArchitecture)>,
-    /// The path to `libyabridge-chainloader-clap.so` we should use. The architecture is only used
-    /// for display purposes in `yabridgectl status`. Because CLAP is supposed to be 64-bit-only on
-    /// AMD64 systems we can also just leave this out, but it looks more consisent this way.
-    /// Yabridge can be configurued without CLAP support, so this is optional.
-    pub clap_chainloader: Option<(PathBuf, LibArchitecture)>,
+    /// with VST3 support.
+    pub vst3_chainloader: Option<PathBuf>,
+    /// The path to `libyabridge-chainloader-clap.so` we should use. Yabridge can be configurued
+    /// without CLAP support, so this is optional.
+    pub clap_chainloader: Option<PathBuf>,
     /// The path to `yabridge-host.exe`. This is the path yabridge will actually use, and it does
     /// not have to be relative to `yabridge_home`.
     pub yabridge_host_exe: Option<PathBuf>,
     /// The actual Winelib binary for `yabridge-host.exe`. Will be hashed to check whether the user
     /// has updated yabridge.
     pub yabridge_host_exe_so: Option<PathBuf>,
-    /// The same as `yabridge_host_exe`, but for the 32-bit verison.
-    pub yabridge_host_32_exe: Option<PathBuf>,
-    /// The same as `yabridge_host_exe_so`, but for the 32-bit verison. We will hash this instead of
-    /// there's no 64-bit version available.
-    pub yabridge_host_32_exe_so: Option<PathBuf>,
 }
 
 impl Config {
@@ -288,48 +273,14 @@ impl Config {
             }
         };
 
-        // This is displayed in `yabridgectl status`
-        let vst2_chainloader_arch =
-            util::get_elf_architecture(&vst2_chainloader).with_context(|| {
-                format!(
-                    "Could not determine ELF architecture for '{}'",
-                    vst2_chainloader.display()
-                )
-            })?;
-
         // Based on that we can check if `libyabridge-chainloader-vst3.so` exists, since yabridge
         // can be compiled without VST3 support
-        let vst3_chainloader = match vst2_chainloader.with_file_name(VST3_CHAINLOADER_NAME) {
-            path if path.exists() => {
-                // We need to know `libyabridge-chainloader-vst3.so`'s architecture to be able to
-                // set up the bundle properly. 32-bit builds of yabridge are technically supported.
-                let arch = util::get_elf_architecture(&path).with_context(|| {
-                    format!(
-                        "Could not determine ELF architecture for '{}'",
-                        path.display()
-                    )
-                })?;
+        let vst3_chainloader = Some(vst2_chainloader.with_file_name(VST3_CHAINLOADER_NAME))
+            .filter(|path| path.exists());
 
-                Some((path, arch))
-            }
-            _ => None,
-        };
-
-        // And the same thing for `libyabridge-chainloader-clap.so`.
-        let clap_chainloader = match vst2_chainloader.with_file_name(CLAP_CHAINLOADER_NAME) {
-            path if path.exists() => {
-                // The architecture is only used for display purposes
-                let arch = util::get_elf_architecture(&path).with_context(|| {
-                    format!(
-                        "Could not determine ELF architecture for '{}'",
-                        path.display()
-                    )
-                })?;
-
-                Some((path, arch))
-            }
-            _ => None,
-        };
+        // And the same thing for `libyabridge-chainloader-clap.so`
+        let clap_chainloader = Some(vst2_chainloader.with_file_name(CLAP_CHAINLOADER_NAME))
+            .filter(|path| path.exists());
 
         // `yabridge-host.exe` should either be in the search path, or it should be in
         // `~/.local/share/yabridge` (which was appended to the `$PATH` at the start of `main()`).
@@ -341,21 +292,13 @@ impl Config {
             .as_ref()
             .map(|path| path.with_extension("exe.so"))
             .filter(|path| path.exists());
-        let yabridge_host_32_exe = which(YABRIDGE_HOST_32_EXE_NAME).ok();
-        let yabridge_host_32_exe_so = yabridge_host_32_exe
-            .as_ref()
-            .map(|path| path.with_extension("exe.so"))
-            .filter(|path| path.exists());
 
         Ok(YabridgeFiles {
             vst2_chainloader,
-            vst2_chainloader_arch,
             vst3_chainloader,
             clap_chainloader,
             yabridge_host_exe,
             yabridge_host_exe_so,
-            yabridge_host_32_exe,
-            yabridge_host_32_exe_so,
         })
     }
 

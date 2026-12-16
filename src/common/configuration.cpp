@@ -126,12 +126,6 @@ Configuration::Configuration(const fs::path& config_path,
                 } else {
                     invalid_options.emplace_back(key);
                 }
-            } else if (key == "vst3_prefer_32bit") {
-                if (const auto parsed_value = value.as_boolean()) {
-                    vst3_prefer_32bit = parsed_value->get();
-                } else {
-                    invalid_options.emplace_back(key);
-                }
             } else {
                 unknown_options.emplace_back(key);
             }

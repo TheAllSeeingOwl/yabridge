@@ -2,58 +2,28 @@
 # to keep all relevant files in the root of the build directory, and Meson
 # doesn't have a way to customize that yet.
 
-if is_64bit_system
-  host_64bit_deps = [
-    configuration_dep,
+host_64bit_deps = [
+  configuration_dep,
 
-    asio_dep,
-    bitsery_dep,
-    function2_dep,
-    ghc_filesystem_dep,
-    rt_dep,
-    tomlplusplus_dep,
-    wine_ole32_dep,
-    wine_threads_dep,
-    xcb_64bit_dep,
-  ]
-  if with_clap
-    host_64bit_deps += [clap_dep]
-  endif
-  if with_vst3
-    host_64bit_deps += [
-      vst3_sdk_hosting_wine_64bit_dep,
-      wine_shell32_dep,
-      wine_uuid_dep,
-    ]
-  endif
+  asio_dep,
+  bitsery_dep,
+  function2_dep,
+  ghc_filesystem_dep,
+  rt_dep,
+  tomlplusplus_dep,
+  wine_ole32_dep,
+  wine_threads_dep,
+  xcb_dep,
+]
+if with_clap
+  host_64bit_deps += [clap_dep]
 endif
-
-if with_bitbridge
-  message('Bitbridge enabled, configuring a 32-bit host application')
-
-  host_32bit_deps = [
-    configuration_dep,
-
-    asio_dep,
-    ghc_filesystem_dep,
-    bitsery_dep,
-    function2_dep,
-    rt_dep,
-    tomlplusplus_dep,
-    wine_ole32_dep,
-    wine_threads_dep,
-    xcb_32bit_dep,
+if with_vst3
+  host_64bit_deps += [
+    vst3_sdk_hosting_wine_64bit_dep,
+    wine_shell32_dep,
+    wine_uuid_dep,
   ]
-  if with_clap
-    host_32bit_deps += [clap_dep]
-  endif
-  if with_vst3
-    host_32bit_deps += [
-      vst3_sdk_hosting_wine_32bit_dep,
-      wine_shell32_dep,
-      wine_uuid_dep,
-    ]
-  endif
 endif
 
 host_sources = files(

@@ -138,7 +138,7 @@ class IndividualHost : public HostProcess {
      *   arguments.
      *
      * @throw std::runtime_error When `plugin_path` does not point to a valid
-     *   32-bit or 64-bit .dll file.
+     *   64-bit .dll file.
      */
     IndividualHost(asio::io_context& io_context,
                    Logger& logger,

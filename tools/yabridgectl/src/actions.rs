@@ -26,10 +26,10 @@ use walkdir::WalkDir;
 
 use crate::config::{
     CLAP_CHAINLOADER_NAME, Config, VST2_CHAINLOADER_NAME, VST3_CHAINLOADER_NAME,
-    Vst2InstallationLocation, YABRIDGE_HOST_32_EXE_NAME, YABRIDGE_HOST_EXE_NAME, YabridgeFiles,
-    yabridge_clap_home, yabridge_vst2_home, yabridge_vst3_home,
+    Vst2InstallationLocation, YABRIDGE_HOST_EXE_NAME, YabridgeFiles, yabridge_clap_home,
+    yabridge_vst2_home, yabridge_vst3_home,
 };
-use crate::files::{self, ClapPlugin, NativeFile, Plugin, Vst2Plugin};
+use crate::files::{self, NativeFile, Plugin};
 use crate::util::{self, get_file_type};
 use crate::util::{verify_external_dependencies, verify_path_setup, verify_wine_setup};
 use crate::vst3_moduleinfo::ModuleInfo;
@@ -152,16 +152,15 @@ pub fn show_status(config: &Config) -> Result<()> {
     match &files {
         Ok(files) => {
             println!(
-                "{VST2_CHAINLOADER_NAME}: '{}' ({})",
+                "{VST2_CHAINLOADER_NAME}: '{}'",
                 files.vst2_chainloader.display(),
-                files.vst2_chainloader_arch,
             );
             println!(
                 "{VST3_CHAINLOADER_NAME}: {}",
                 files
                     .vst3_chainloader
                     .as_ref()
-                    .map(|(path, arch)| format!("'{}' ({})", path.display(), arch))
+                    .map(|path| format!("'{}'", path.display()))
                     .unwrap_or_else(|| "<not found>".red().to_string())
             );
             println!(
@@ -169,7 +168,7 @@ pub fn show_status(config: &Config) -> Result<()> {
                 files
                     .clap_chainloader
                     .as_ref()
-                    .map(|(path, arch)| format!("'{}' ({})", path.display(), arch))
+                    .map(|path| format!("'{}'", path.display()))
                     .unwrap_or_else(|| "<not found>".red().to_string())
             );
             println!(
@@ -179,15 +178,6 @@ pub fn show_status(config: &Config) -> Result<()> {
                     .as_ref()
                     // We don't care about the actual path, but the file should at least exist
                     .zip(files.yabridge_host_exe_so.as_ref())
-                    .map(|(path, _)| format!("'{}'", path.display()))
-                    .unwrap_or_else(|| "<not found>".red().to_string())
-            );
-            println!(
-                "{YABRIDGE_HOST_32_EXE_NAME}: {}",
-                files
-                    .yabridge_host_32_exe
-                    .as_ref()
-                    .zip(files.yabridge_host_32_exe_so.as_ref())
                     .map(|(path, _)| format!("'{}'", path.display()))
                     .unwrap_or_else(|| "<not found>".red().to_string())
             );
@@ -202,24 +192,11 @@ pub fn show_status(config: &Config) -> Result<()> {
         // be added both with and without a trailing slash
         println!("\n{}", path.join("").display());
 
-        for (plugin_path, (plugin, status)) in
-            search_results.installation_status(config, files.as_ref().ok())
-        {
+        for (plugin_path, (plugin, status)) in search_results.installation_status(config) {
             let plugin_type = match plugin {
-                Plugin::Vst2(Vst2Plugin { architecture, .. }) => {
-                    format!("{}, {}", "VST2".cyan(), architecture)
-                }
-                Plugin::Vst3(module) => format!(
-                    "{}, {}, {}",
-                    "VST3".magenta(),
-                    module.type_str(),
-                    module.architecture
-                ),
-                // CLAP is supposed to be 64-bit-only, but we'll still display the architecture here for
-                // consistency's sake
-                Plugin::Clap(ClapPlugin { architecture, .. }) => {
-                    format!("{}, {}", "CLAP".yellow(), architecture)
-                }
+                Plugin::Vst2(_) => "VST2".cyan().to_string(),
+                Plugin::Vst3(module) => format!("{}, {}", "VST3".magenta(), module.type_str()),
+                Plugin::Clap(_) => "CLAP".yellow().to_string(),
             };
 
             // This made more sense when we supported symlinking `libyabridge-*.so`, but we should
@@ -240,6 +217,17 @@ pub fn show_status(config: &Config) -> Result<()> {
                     .display(),
                 plugin_type,
                 status_str
+            );
+        }
+
+        for plugin_path in &search_results.unsupported_files {
+            println!(
+                "  {} :: {}",
+                plugin_path
+                    .strip_prefix(path)
+                    .unwrap_or(plugin_path)
+                    .display(),
+                "32-bit, not supported".red()
             );
         }
     }
@@ -306,28 +294,28 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     let vst3_chainloader_hash = files
         .vst3_chainloader
         .as_ref()
-        .map(|(path, _)| util::hash_file(path))
+        .map(|path| util::hash_file(path))
         .transpose()?;
     let clap_chainloader_hash = files
         .clap_chainloader
         .as_ref()
-        .map(|(path, _)| util::hash_file(path))
+        .map(|path| util::hash_file(path))
         .transpose()?;
 
     // Better not add another plugin format!
     match (&files.vst3_chainloader, &files.clap_chainloader) {
-        (Some((vst3_chainloader_path, _)), Some((clap_chainloader_path, _))) => {
+        (Some(vst3_chainloader_path), Some(clap_chainloader_path)) => {
             println!("Setting up VST2, VST3, and CLAP plugins using:");
             println!("- {}", files.vst2_chainloader.display());
             println!("- {}", vst3_chainloader_path.display());
             println!("- {}\n", clap_chainloader_path.display());
         }
-        (Some((vst3_chainloader_path, _)), None) => {
+        (Some(vst3_chainloader_path), None) => {
             println!("Setting up VST2 and VST3 plugins using:");
             println!("- {}", files.vst2_chainloader.display());
             println!("- {}\n", vst3_chainloader_path.display());
         }
-        (None, Some((clap_chainloader_path, _))) => {
+        (None, Some(clap_chainloader_path)) => {
             println!("Setting up VST2 and CLAP plugins using:");
             println!("- {}", files.vst2_chainloader.display());
             println!("- {}\n", clap_chainloader_path.display());
@@ -390,6 +378,8 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     let mut new_plugins: HashSet<PathBuf> = HashSet::new();
     // The files we skipped during the scan because they turned out to not be plugins
     let mut skipped_dll_files: Vec<PathBuf> = Vec::new();
+    // 32-bit plugins, which are not set up because yabridge only supports 64-bit plugins
+    let mut unsupported_files: Vec<PathBuf> = Vec::new();
     // `.so` files and unused files/bundles we found during scanning that don't belong to a known
     // plugin. `~/{.clap,.vst,.vst3}/yabridge` will be searched for these files after setting up all
     // plugins.
@@ -414,6 +404,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                 .cloned(),
         );
         skipped_dll_files.extend(search_results.skipped_files);
+        unsupported_files.extend(search_results.unsupported_files);
 
         if options.verbose {
             // Always print these paths with trailing slashes for consistency's sake because paths
@@ -507,14 +498,13 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                     }
 
                     let target_bundle_home = module.target_bundle_home();
-                    let target_native_module_path = module.target_native_module_path(Some(&files));
+                    let target_native_module_path = module.target_native_module_path();
                     let target_windows_module_path = module.target_windows_module_path();
                     let normalized_native_module_path =
                         util::normalize_path(&target_native_module_path);
 
-                    // 32-bit and 64-bit versions of the plugin can live inside of the same bundle),
-                    // but it's not possible to use the exact same plugin from multiple Wine
-                    // prefixes at the same time so we'll warn when that happens
+                    // It's not possible to use the exact same plugin from multiple Wine prefixes at
+                    // the same time, so we'll warn when that happens
                     let managed_vst3_bundle_files = known_centralized_vst3_files
                         .entry(target_bundle_home.clone())
                         .or_default();
@@ -522,10 +512,9 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                         eprintln!(
                             "{}",
                             util::wrap(&format!(
-                                "{}: The {} version of '{}' has already been provided by another \
-                                 Wine prefix or plugin directory, skipping '{}'\n",
+                                "{}: '{}' has already been provided by another Wine prefix or \
+                                 plugin directory, skipping '{}'\n",
                                 "WARNING".red(),
-                                module.architecture,
                                 module.target_bundle_home().display(),
                                 module.original_module_path().display(),
                             ))
@@ -535,21 +524,16 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                     }
 
                     // We're building a merged VST3 bundle containing both a copy or symlink to
-                    // `libyabridge-chainloader-vst3.so` and the Windows VST3 plugin. The path to
-                    // this native module will depend on whether `libyabridge-chainloader-vst3.so`
-                    // is a 32-bit or a 64-bit library file.
+                    // `libyabridge-chainloader-vst3.so` and the Windows VST3 plugin.
                     util::create_dir_all(target_native_module_path.parent().unwrap())?;
                     if install_file(
                         options.force,
                         InstallationMethod::Copy,
-                        &files.vst3_chainloader.as_ref().unwrap().0,
+                        files.vst3_chainloader.as_ref().unwrap(),
                         vst3_chainloader_hash,
                         &target_native_module_path,
                     )? {
                         // We're counting the native `.so` files and not the Windows VST3 plugins
-                        // because even though the 32-bit and 64-bit versions of a plugin are
-                        // technically separate plugins, we can only use one at a time anyways
-                        // because of how these bundles work
                         new_plugins.insert(normalized_native_module_path.clone());
                     }
                     managed_plugins.insert(normalized_native_module_path.clone());
@@ -661,7 +645,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                     if install_file(
                         options.force,
                         InstallationMethod::Copy,
-                        &files.clap_chainloader.as_ref().unwrap().0,
+                        files.clap_chainloader.as_ref().unwrap(),
                         clap_chainloader_hash,
                         &target_native_plugin_path,
                     )? {
@@ -704,6 +688,15 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     if options.verbose && !skipped_dll_files.is_empty() {
         println!("Skipped files:");
         for path in skipped_dll_files {
+            println!("- {}", path.display());
+        }
+        println!();
+    }
+
+    // These are listed every time, since a plugin that is silently missing is confusing
+    if !unsupported_files.is_empty() {
+        println!("Skipped 32-bit plugins, yabridge only supports 64-bit plugins:");
+        for path in &unsupported_files {
             println!("- {}", path.display());
         }
         println!();
@@ -787,8 +780,8 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
         match known_centralized_vst3_files.get(&bundle_path) {
             None => orphan_files.push(NativeFile::Directory(bundle_path)),
             Some(managed_vst3_bundle_files) => {
-                // Find orphan files and symlinks within this bundle. We need this to be able to
-                // switch between 32-bit and 64-bit versions of both yabridge and the Windows plugin
+                // Find orphan files and symlinks within this bundle, such as the 32-bit modules
+                // older versions of yabridgectl set up
                 orphan_files.extend(
                     WalkDir::new(bundle_path)
                         .follow_links(false)
@@ -862,10 +855,12 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     // Don't mind the ugly format string, the existence of the symlink-based installation method
     // should be hidden as much as possible until it gets removed in yabridge 4.0
     println!(
-        "Finished setting up {} plugins ({} new), skipped {} non-plugin .dll files",
+        "Finished setting up {} plugins ({} new), skipped {} non-plugin .dll files and {} 32-bit \
+         plugins",
         managed_plugins.len(),
         new_plugins.len(),
-        num_skipped_files
+        num_skipped_files,
+        unsupported_files.len()
     );
 
     // Skipping the post-installation seting checks can be done only for this invocation of

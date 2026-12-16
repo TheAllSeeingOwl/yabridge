@@ -335,13 +335,7 @@ template <typename S>
 void serialize(S& s, clap_event_param_value_t& event) {
     s.object(event.header);
     s.value4b(event.param_id);
-    // The cookie is a pointer. Using `native_size_t`/the host system's pointer
-    // size here will allow bridged 32-bit plugins to work correctly.
-    // XXX: This will silently blow up when using 32-bit yabridge on a 64-bit
-    //      system with 64-bit plugins, but that's such a specific use case that
-    //      we won't even bother. Building 32-bit yabridge with CLAP support on
-    //      64-bit symbols has been disabled to prevent this from being an
-    //      issue.
+    // The cookie is an opaque pointer sized value
     s.ext(event.cookie, bitsery::ext::NativePointer{});
     s.value4b(event.note_id);
     s.value2b(event.port_index);

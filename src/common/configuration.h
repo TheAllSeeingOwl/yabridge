@@ -133,15 +133,6 @@ class Configuration {
     bool editor_disable_host_scaling = false;
 
     /**
-     * If a merged bundle contains both the 64-bit and the 32-bit versions of a
-     * Windows VST3 plugin (in the `x86_64-win` and the `x86-win` directories),
-     * then yabridge will use the 64-bit version by default. This option
-     * overrides that preference and thus allows you to use the 32-bit version
-     * if that's for whatever reason necessary.
-     */
-    bool vst3_prefer_32bit = false;
-
-    /**
      * The path to the configuration file that was parsed.
      */
     std::optional<ghc::filesystem::path> matched_file;
@@ -182,7 +173,6 @@ class Configuration {
               [](S& s, auto& v) { s.value4b(v); });
         s.value1b(hide_daw);
         s.value1b(editor_disable_host_scaling);
-        s.value1b(vst3_prefer_32bit);
 
         s.ext(matched_file, bitsery::ext::InPlaceOptional(),
               [](S& s, auto& v) { s.ext(v, bitsery::ext::GhcPath{}); });

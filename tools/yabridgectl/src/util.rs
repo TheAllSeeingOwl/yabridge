@@ -23,15 +23,15 @@ use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
 use std::hash::Hasher;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs as unix_fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::config::{self, Config, KnownConfig, YABRIDGE_HOST_32_EXE_NAME, YABRIDGE_HOST_EXE_NAME};
-use crate::files::{LibArchitecture, NativeFile};
+use crate::config::{self, Config, KnownConfig, YABRIDGE_HOST_EXE_NAME};
+use crate::files::NativeFile;
 
 /// (Part of) the expected output when running `yabridge-host.exe`. Used to verify that everything's
 /// working correctly. We'll only match this prefix so we can modify the exact output at a later
@@ -108,44 +108,6 @@ pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> Result<()>
         .with_context(|| format!("Could write to '{}'", path.as_ref().display()))
 }
 
-/// Get the architecture of the ELF file at `path`. This detection is a bit naive, but we'd rather
-/// not depend on `libmagic` or `libreadelf` just for this, since encountering a 32-bit yabridge
-/// library is going to be incredibly rare.
-///
-/// This is based on this file header specification:
-/// https://en.wikipedia.org/wiki/Executable_and_Linkable_Format#File_header
-pub fn get_elf_architecture(path: &Path) -> Result<LibArchitecture> {
-    // We'll assume `path` points to an ELF file and immediately skip to the good stuff
-    let mut file = fs::File::open(path)?;
-
-    // I doubt yabridge will ever run on a Big-Endian machine until audio production on Windows on
-    // ARM also becomes big, but we still need to account for this
-    let little_endian = {
-        let mut endianness_bytes = [0u8; 1];
-        file.seek(SeekFrom::Start(0x05))?; // e_ident[EI_DATA], 1 byte
-        file.read_exact(&mut endianness_bytes)?;
-        endianness_bytes[0] == 1
-    };
-
-    let mut machine_arch_bytes = [0u8; 2];
-    file.seek(SeekFrom::Start(0x12))?; // e_machine, 2 bytes
-    file.read_exact(&mut machine_arch_bytes)?;
-
-    let machine_arch = if little_endian {
-        u16::from_le_bytes(machine_arch_bytes)
-    } else {
-        u16::from_be_bytes(machine_arch_bytes)
-    };
-    match machine_arch {
-        0x03 => Ok(LibArchitecture::Lib32), // x86
-        0x3E => Ok(LibArchitecture::Lib64), // AMD x86-64
-        _ => Err(anyhow!(
-            "'{}' is not a recognized ELF machine ISA",
-            machine_arch
-        )),
-    }
-}
-
 /// Check whether a `.so` file is one of yabridge's own libraries: a copy of a chainloader or of an
 /// older `libyabridge`, or a symlink to one. Leftover files are only ever removed when this returns
 /// true. A plugin directory can also contain native Linux plugins and other libraries, and those
@@ -206,12 +168,12 @@ pub fn plugin_wine_prefix(plugin_dirs: &[PathBuf]) -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".wine")))
 }
 
-/// Whether a Wine prefix was created with `WINEARCH=win32`, read from its `system.reg`. A prefix
-/// that does not exist yet will be 64-bit.
-pub fn get_wine_prefix_arch(prefix: &Path) -> LibArchitecture {
+/// Whether a Wine prefix was created with `WINEARCH=win32`, read from its `system.reg`. Yabridge
+/// cannot run in such a prefix. A prefix that does not exist yet will be 64-bit.
+pub fn is_32bit_wine_prefix(prefix: &Path) -> bool {
     let wine_system_reg = match fs::File::open(prefix.join("system.reg")) {
         Ok(file) => file,
-        _ => return LibArchitecture::Lib64,
+        _ => return false,
     };
 
     for line in BufReader::new(wine_system_reg)
@@ -219,13 +181,13 @@ pub fn get_wine_prefix_arch(prefix: &Path) -> LibArchitecture {
         .map_while(Result::ok)
     {
         match line.as_str() {
-            "#arch=win32" => return LibArchitecture::Lib32,
+            "#arch=win32" => return true,
             "#arch=win64" => break,
             _ => (),
         };
     }
 
-    LibArchitecture::Lib64
+    false
 }
 
 /// Run a command with its standard input and output closed and wait for it to exit, for at most
@@ -535,12 +497,10 @@ pub fn verify_wine_setup(config: &mut Config) -> Result<()> {
         .context(format!("Could not find '{}'", YABRIDGE_HOST_EXE_NAME))?;
 
     // Hash the contents of `yabridge-host.exe.so` since `yabridge-host.exe` is only a Wine
-    // generated shell script. If somehow only the 32-bit verison is installed, we'll just hash that
-    // one.
+    // generated shell script
     let yabridge_host_hash = hash_file(
         &files
             .yabridge_host_exe_so
-            .or(files.yabridge_host_32_exe_so)
             .with_context(|| format!("Could not locate '{}.so'", YABRIDGE_HOST_EXE_NAME))?,
     )?;
 
@@ -556,21 +516,22 @@ pub fn verify_wine_setup(config: &mut Config) -> Result<()> {
 
     // The check runs in a prefix that holds plugins, since running it creates or updates the prefix
     // it runs in. Running it in `~/.wine` used to create that prefix even when every plugin lives in
-    // another one. If that prefix was created with `WINEARCH=win32`, only the 32-bit
-    // `yabridge-host.exe` can run in it.
+    // another one. Yabridge cannot run in a prefix that was created with `WINEARCH=win32`.
     let plugin_dirs: Vec<PathBuf> = config.plugin_dirs.iter().cloned().collect();
     let prefix = plugin_wine_prefix(&plugin_dirs);
-    let prefix_arch = prefix
+    if let Some(prefix) = prefix
         .as_deref()
-        .map_or(LibArchitecture::Lib64, get_wine_prefix_arch);
-    let host_binary_path = match prefix_arch {
-        LibArchitecture::Lib32 => files
-            .yabridge_host_32_exe
-            .with_context(|| format!("Could not find '{}'", YABRIDGE_HOST_32_EXE_NAME)),
-        LibArchitecture::Lib64 => files
-            .yabridge_host_exe
-            .with_context(|| format!("Could not find '{}'", YABRIDGE_HOST_EXE_NAME)),
-    }?;
+        .filter(|prefix| is_32bit_wine_prefix(prefix))
+    {
+        return Err(anyhow!(
+            "'{}' is a 32-bit Wine prefix (created with WINEARCH=win32). Yabridge only supports \
+             64-bit plugins and needs a 64-bit Wine prefix.",
+            prefix.display()
+        ));
+    }
+    let host_binary_path = files
+        .yabridge_host_exe
+        .with_context(|| format!("Could not find '{}'", YABRIDGE_HOST_EXE_NAME))?;
 
     // Updating a prefix for a new Wine version can take a while, but not this long
     const WINE_CHECK_TIMEOUT: Duration = Duration::from_secs(120);

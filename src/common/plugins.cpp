@@ -22,7 +22,7 @@
 
 namespace fs = ghc::filesystem;
 
-LibArchitecture find_dll_architecture(const fs::path& plugin_path) {
+void check_dll_architecture(const fs::path& plugin_path) {
     std::ifstream file(plugin_path, std::ifstream::binary | std::ifstream::in);
     const auto invalid_dll = [&]() {
         return std::runtime_error("'" + plugin_path.string() +
@@ -63,21 +63,19 @@ LibArchitecture find_dll_architecture(const fs::path& plugin_path) {
     // These constants are specified in
     // https://docs.microsoft.com/en-us/windows/win32/debug/pe-format#machine-types
     switch (machine_type) {
-        case 0x014c:  // IMAGE_FILE_MACHINE_I386
-            return LibArchitecture::dll_32;
-            break;
         case 0x8664:  // IMAGE_FILE_MACHINE_AMD64
         case 0x0000:  // IMAGE_FILE_MACHINE_UNKNOWN
-            return LibArchitecture::dll_64;
-            break;
+            return;
+        case 0x014c:  // IMAGE_FILE_MACHINE_I386
+            throw std::runtime_error(
+                "'" + plugin_path.string() +
+                "' is a 32-bit plugin. This version of yabridge only "
+                "supports 64-bit Windows plugins.");
     }
 
-    // When compiled without optimizations, GCC 9.3 will warn that the function
-    // does not return if we put this in a `default:` case instead.
     std::ostringstream error_msg;
     error_msg << "'" << plugin_path
-              << "' is neither a x86 nor a x86_64 PE32 file. Actual "
-                 "architecture: 0x"
+              << "' is not a x86_64 PE32 file. Actual architecture: 0x"
               << std::hex << machine_type;
     throw std::runtime_error(error_msg.str());
 }
