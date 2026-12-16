@@ -47,12 +47,20 @@ fn main() -> Result<()> {
         )
     };
 
-    let mut config = Config::read()?;
+    // A config file that cannot be read is only reported once the arguments have been parsed. It
+    // used to make even `--help` and `--version` fail.
+    let config = Config::read();
 
     // Used for parsing and validation in `yabridgectl rm <path>`
-    let plugin_directories: HashSet<PathBuf> = config.plugin_dirs.iter().cloned().collect();
+    let plugin_directories: Option<HashSet<PathBuf>> = config
+        .as_ref()
+        .ok()
+        .map(|config| config.plugin_dirs.iter().cloned().collect());
     // Used for parsing and validation in `yabridgectl blacklist rm <path>`
-    let blacklist_entries: HashSet<PathBuf> = config.blacklist.iter().cloned().collect();
+    let blacklist_entries: Option<HashSet<PathBuf>> = config
+        .as_ref()
+        .ok()
+        .map(|config| config.blacklist.iter().cloned().collect());
 
     let matches = command!()
         .subcommand_required(true)
@@ -97,7 +105,7 @@ fn main() -> Result<()> {
                     Arg::new("force")
                         .short('f')
                         .long("force")
-                        .help("Always update files, even not necessary")
+                        .help("Always update files, even if not necessary")
                         .action(ArgAction::SetTrue),
                 )
                 .arg(
@@ -137,8 +145,9 @@ fn main() -> Result<()> {
                         .long_help(
                             "Path to the directory containing \
                              'libyabridge-chainloader-{clap,vst2,vst3}.so'. If this is not set, \
-                             then yabridgectl will look in both '/usr/lib' and \
-                             '~/.local/share/yabridge' by default.",
+                             then yabridgectl looks in '/usr/lib', '/usr/lib64', '/usr/local/lib', \
+                             their 'x86_64-linux-gnu' and 'lib64' variants, \
+                             '~/.local/share/yabridge', and next to the yabridgectl binary.",
                         )
                         .value_parser(parse_directory_path)
                         .conflicts_with("path_auto"),
@@ -218,6 +227,8 @@ fn main() -> Result<()> {
                 ),
         )
         .get_matches();
+
+    let mut config = config?;
 
     // We're calling canonicalize when adding and setting paths since relative paths would cause
     // some weird behaviour. There's no built-in way to make relative paths absoltue without
@@ -313,8 +324,15 @@ fn parse_directory_path(path: &str) -> Result<PathBuf, String> {
 /// relative, we will try to resolve as much of it as possible (in case the referred to file doesn't
 /// exist anymore). We don't iteratively try to resolve symlinks until a candidate matches a path in
 /// `candidates`, but this can match a relative path to a symlink that's in the paths list.
-fn parse_path_from_set(candidates: HashSet<PathBuf>) -> impl TypedValueParser<Value = PathBuf> {
+fn parse_path_from_set(
+    candidates: Option<HashSet<PathBuf>>,
+) -> impl TypedValueParser<Value = PathBuf> {
     move |value: &str| -> Result<PathBuf, String> {
+        // Without a readable config file there is nothing to compare with. The path is accepted,
+        // and the config file's error is reported afterwards.
+        let Some(candidates) = &candidates else {
+            return Ok(PathBuf::from(value));
+        };
         // This path does not need to exist, since a plugin location may no longer exist on disk
         let path = Path::new(value);
         let absolute_path = if path.is_absolute() {

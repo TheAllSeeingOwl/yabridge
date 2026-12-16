@@ -159,6 +159,17 @@ impl Config {
                 let toml_str = fs::read_to_string(&path).with_context(|| {
                     format!("Could not read config file at '{}'", path.display())
                 })?;
+                // An empty file parses as the default configuration, which would silently drop
+                // the plugin directories. That is what a crash while writing the file used to
+                // leave behind.
+                if toml_str.trim().is_empty() {
+                    eprintln!(
+                        "WARNING: '{}' is empty, so no plugin directories or settings are \
+                         configured. If you did not empty it yourself, it may have been cut off \
+                         while it was being written.\n",
+                        path.display()
+                    );
+                }
 
                 toml::from_str(&toml_str)
                     .with_context(|| format!("Failed to parse '{}'", path.display()))
@@ -182,7 +193,7 @@ impl Config {
             .place_config_file(CONFIG_FILE_NAME)
             .context("Could not create config file")?;
 
-        fs::write(&config_path, toml_str)
+        write_atomically(&config_path, toml_str.as_bytes())
             .with_context(|| format!("Failed to write config file to '{}'", config_path.display()))
     }
 
@@ -261,12 +272,15 @@ impl Config {
                 match candidates.find(|directory| directory.exists()) {
                     Some(candidate) => candidate,
                     _ => {
+                        let searched: Vec<String> = lib_directories
+                            .iter()
+                            .map(|directory| format!("'{}'", directory.display()))
+                            .collect();
                         return Err(anyhow!(
-                            "Could not find '{}' in either '{}' or '{}'. You can override the \
-                             default search path using 'yabridgectl set --path=<path>'.",
+                            "Could not find '{}' in any of {}. You can override the default \
+                             search path using 'yabridgectl set --path=<path>'.",
                             VST2_CHAINLOADER_NAME,
-                            system_path.display(),
-                            user_path.display()
+                            searched.join(", ")
                         ));
                     }
                 }
@@ -287,7 +301,12 @@ impl Config {
         // `which()` also ensures that the files are executable. Some methods of extracting and
         // copying archive strip the executable bit, in which case they will show up as not found
         // here.
-        let yabridge_host_exe = which(YABRIDGE_HOST_EXE_NAME).ok();
+        // yabridge looks for the host next to its own libraries first, and only then in the search
+        // path (`find_plugin_host()`). Searching only the search path reported the host as missing,
+        // and failed the post-sync check, for a yabridge directory that holds the host as well.
+        let yabridge_host_exe = Some(vst2_chainloader.with_file_name(YABRIDGE_HOST_EXE_NAME))
+            .filter(|path| path.exists())
+            .or_else(|| which(YABRIDGE_HOST_EXE_NAME).ok());
         let yabridge_host_exe_so = yabridge_host_exe
             .as_ref()
             .map(|path| path.with_extension("exe.so"))
@@ -344,9 +363,7 @@ pub fn yabridge_vst2_home() -> PathBuf {
         .map(|path| path.join(YABRIDGE_PREFIX));
 
     // If neither `$LXVST_PATH` nor `$VST_PATH` is not set, we'll fall back to `~/.vst`
-    vst2_path.unwrap_or_else(|| {
-        Path::new(&env::var("HOME").expect("$HOME is not set")).join(YABRIDGE_VST2_HOME)
-    })
+    vst2_path.unwrap_or_else(|| home_directory().join(YABRIDGE_VST2_HOME))
 }
 
 /// Get the path where VST3 modules bridged by yabridgectl should be placed in. This is a
@@ -357,9 +374,7 @@ pub fn yabridge_vst3_home() -> PathBuf {
     let vst3_path = read_path_from_env_var("VST3_PATH").map(|path| path.join(YABRIDGE_PREFIX));
 
     // If `$VST3_PATH` is not set, then we'll fall back to `~/.vst3`
-    vst3_path.unwrap_or_else(|| {
-        Path::new(&env::var("HOME").expect("$HOME is not set")).join(YABRIDGE_VST3_HOME)
-    })
+    vst3_path.unwrap_or_else(|| home_directory().join(YABRIDGE_VST3_HOME))
 }
 
 /// Get the path where CLAP modules bridged by yabridgectl should be placed in. This is a
@@ -370,9 +385,7 @@ pub fn yabridge_clap_home() -> PathBuf {
     let clap_path = read_path_from_env_var("CLAP_PATH").map(|path| path.join(YABRIDGE_PREFIX));
 
     // If `$CLAP_PATH` is not set (which it probably won't be), then we'll fall back to `~/.clap`
-    clap_path.unwrap_or_else(|| {
-        Path::new(&env::var("HOME").expect("$HOME is not set")).join(YABRIDGE_CLAP_HOME)
-    })
+    clap_path.unwrap_or_else(|| home_directory().join(YABRIDGE_CLAP_HOME))
 }
 
 /// Get the first path from a colon-separated `PATH`-style environment variable. Returns `Nothing`
@@ -393,5 +406,50 @@ fn read_path_from_env_var(var_name: &str) -> Option<PathBuf> {
         Some(PathBuf::from(first_path))
     } else {
         None
+    }
+}
+
+/// The user's home directory. `$HOME` if it is set, otherwise the home directory from the password
+/// database. These functions used to panic when `$HOME` was not set.
+fn home_directory() -> PathBuf {
+    env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Replace `path` with `contents` so that it holds either the old or the new contents, never a part
+/// of them. `fs::write()` truncates the file first, so a crash or power loss while writing could
+/// leave an empty file behind, which then parsed as the default configuration.
+fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut temporary_name = path.as_os_str().to_owned();
+    temporary_name.push(".tmp");
+    let temporary_path = PathBuf::from(temporary_name);
+
+    let result = (|| {
+        let mut file = fs::File::create(&temporary_path)?;
+        std::io::Write::write_all(&mut file, contents)?;
+        file.sync_all()?;
+        fs::rename(&temporary_path, path)?;
+        // The rename itself only lasts once the directory is on disk
+        if let Some(directory) = path.parent() {
+            fs::File::open(directory)?.sync_all()?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+
+    result
+}
+
+impl YabridgeFiles {
+    /// Whether `yabridge-host.exe` was found next to the libraries, where yabridge looks for it
+    /// before searching the search path.
+    pub fn yabridge_host_exe_is_next_to_libraries(&self) -> bool {
+        self.yabridge_host_exe.as_deref()
+            == Some(
+                self.vst2_chainloader
+                    .with_file_name(YABRIDGE_HOST_EXE_NAME)
+                    .as_path(),
+            )
     }
 }

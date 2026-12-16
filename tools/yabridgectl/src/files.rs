@@ -112,6 +112,10 @@ pub struct Vst3Module {
     /// The subdirectory within the plugins directory the orignal module was in. If this could not
     /// be detected then this will be `None`.
     pub subdirectory: Option<PathBuf>,
+    /// The Windows module file itself. For a bundle this is normally
+    /// `<bundle>/Contents/x86_64-win/<bundle name>`, but a module with a different name is used as
+    /// well.
+    pub windows_module: PathBuf,
 }
 
 /// CLAP plugins we found during a search.
@@ -194,16 +198,7 @@ impl Vst3Module {
 
     /// Get the path to the actual `.vst3` module file.
     pub fn original_module_path(&self) -> PathBuf {
-        match &self.module {
-            Vst3ModuleType::Legacy(path) => path.to_owned(),
-            Vst3ModuleType::Bundle(bundle_home) => {
-                let mut path = bundle_home.join("Contents");
-                path.push(VST3_WINDOWS_ARCH_DIR);
-                path.push(self.original_module_name());
-
-                path
-            }
-        }
+        self.windows_module.clone()
     }
 
     /// If this was a VST 3.6.10 style bundle, then return the path to the `Resources` directory if
@@ -483,6 +478,9 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
     })
     .collect();
 
+    // Resolved paths of the directories indexed so far, see the blacklist check below
+    let mut canonical_directories: HashMap<PathBuf, PathBuf> = HashMap::new();
+
     for (file_idx, path) in WalkDir::new(directory)
         .follow_links(true)
         .into_iter()
@@ -502,17 +500,42 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
                 return false;
             }
 
+            // Wine links a user's `Desktop`, `Documents`, `Downloads`, `Music` and other folders in
+            // `drive_c/users/<user>` to the home directory. With a whole prefix or `drive_c` added,
+            // following those links indexed the home directory on every run, and set up any plugin
+            // found there. Real directories there, such as `AppData`, are still indexed.
+            if e.depth() > 0 && e.path_is_symlink() && is_wine_user_folder_link(e.path()) {
+                return false;
+            }
+
             // Resolving every path is expensive, and most people don't have a blacklist
             if blacklist.is_empty() {
                 return true;
             }
 
-            // The blacklist entries are canonicalized to resolve symlinks and to normalize slashes,
-            // so we should do the same thing here as well
-            e.path()
-                .canonicalize()
-                .map(|p| !blacklist.contains(p.as_path()))
-                .unwrap_or(false)
+            // The blacklist entries are canonicalized to resolve symlinks and to normalize
+            // slashes, so we should do the same thing here as well. A directory is resolved once,
+            // and the files in it are compared through their directory, unless the file itself is
+            // a symlink. Entries that cannot be resolved are kept, as without a blacklist; they
+            // used to be dropped only when a blacklist existed.
+            let canonical_path = if e.file_type().is_dir() || e.path_is_symlink() {
+                e.path().canonicalize().ok()
+            } else {
+                e.path()
+                    .parent()
+                    .and_then(|parent| canonical_directories.get(parent))
+                    .map(|parent| parent.join(e.file_name()))
+                    .or_else(|| e.path().canonicalize().ok())
+            };
+            let Some(canonical_path) = canonical_path else {
+                return true;
+            };
+            let keep = !blacklist.contains(canonical_path.as_path());
+            if keep && e.file_type().is_dir() {
+                canonical_directories.insert(e.path().to_owned(), canonical_path);
+            }
+
+            keep
         })
         .filter_map(|e| {
             // NOTE: Broken symlinks will also get an `Err` entry, so we'll use `err.path()` to
@@ -648,26 +671,35 @@ impl SearchIndex {
                     // bundle or a legacy `.vst3` DLL file. A WIndows VST3 bundle contains at least
                     // `<plugin_name>.vst3/Contents/<architecture_string>/<plugin_name>.vst3`, so
                     // we'll just go up a few directories and then reconstruct that bundle.
-                    let module_name = module_path.file_name();
-                    let bundle_root = module_path
-                        .parent()
-                        .and_then(|arch_dir| arch_dir.parent())
-                        .and_then(|contents_dir| contents_dir.parent());
-                    let module_is_in_bundle = bundle_root
-                        .and_then(|bundle_root| bundle_root.parent())
-                        .zip(module_name)
-                        .map(|(path, module_name)| {
-                            // Now reconstruct the path to the original file again as if it were in
-                            // a bundle
-                            let mut reconstructed_path = path.join(module_name);
-                            reconstructed_path.push("Contents");
-                            reconstructed_path.push(VST3_WINDOWS_ARCH_DIR);
-                            reconstructed_path.push(module_name);
+                    //
+                    // A module in `<name>.vst3/Contents/x86_64-win/` belongs to that bundle. This
+                    // used to require the module to be named like the bundle. A module with
+                    // another name was then set up as a legacy module inside a directory still
+                    // named `<name>.vst3`, which the same sync reported as a leftover and
+                    // `--prune` deleted right after creating it. The bridged bundle uses the
+                    // bundle's name, with the module linked under that name.
+                    let arch_dir = module_path.parent();
+                    let contents_dir = arch_dir.and_then(Path::parent);
+                    let bundle_root = contents_dir.and_then(Path::parent);
+                    let module_is_in_bundle = arch_dir.is_some_and(|dir| {
+                        dir.file_name() == Some(OsStr::new(VST3_WINDOWS_ARCH_DIR))
+                    }) && contents_dir
+                        .is_some_and(|dir| dir.file_name() == Some(OsStr::new("Contents")))
+                        && bundle_root.is_some_and(|dir| {
+                            dir.extension().and_then(OsStr::to_str) == Some("vst3")
+                        });
 
-                            reconstructed_path.exists()
-                        })
-                        .unwrap_or(false);
+                    // A bundle that also has a module with its own name is set up with that one
+                    if module_is_in_bundle
+                        && let (Some(arch_dir), Some(bundle_root)) = (arch_dir, bundle_root)
+                        && let Some(bundle_name) = bundle_root.file_name()
+                        && module_path.file_name() != Some(bundle_name)
+                        && arch_dir.join(bundle_name).exists()
+                    {
+                        return Ok(Candidate::Skipped(module_path));
+                    }
 
+                    let windows_module = module_path.clone();
                     let (module, subdirectory) = if module_is_in_bundle {
                         (
                             Vst3ModuleType::Bundle(bundle_root.unwrap().to_owned()),
@@ -698,6 +730,7 @@ impl SearchIndex {
                     Ok(Candidate::Plugin(Vst3Module {
                         module,
                         subdirectory,
+                        windows_module,
                     }))
                 } else {
                     Ok(Candidate::Skipped(module_path))
@@ -765,5 +798,40 @@ impl SearchIndex {
             unsupported_files,
             so_files: self.so_files,
         })
+    }
+}
+
+/// Whether `path` is directly inside `drive_c/users/<user>/`, where Wine links the user's
+/// `Desktop`, `Documents`, `Downloads` and other folders to the home directory. Only used for
+/// symlinks, see the check in [`index()`].
+fn is_wine_user_folder_link(path: &Path) -> bool {
+    let Some(users_dir) = path.parent().and_then(Path::parent) else {
+        return false;
+    };
+
+    users_dir.file_name() == Some(OsStr::new("users"))
+        && users_dir.parent().and_then(Path::file_name) == Some(OsStr::new("drive_c"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wine_user_folder_links() {
+        assert!(is_wine_user_folder_link(Path::new(
+            "/home/user/.wine/drive_c/users/user/Downloads"
+        )));
+        assert!(is_wine_user_folder_link(Path::new(
+            "/prefix/drive_c/users/steamuser/Documents"
+        )));
+        // Deeper inside a user's directory, or outside of `drive_c/users`
+        assert!(!is_wine_user_folder_link(Path::new(
+            "/prefix/drive_c/users/user/AppData/Local"
+        )));
+        assert!(!is_wine_user_folder_link(Path::new(
+            "/prefix/drive_c/Program Files/users/x/y"
+        )));
+        assert!(!is_wine_user_folder_link(Path::new("/users/x")));
     }
 }

@@ -185,6 +185,30 @@ These are open in upstream and were merged here:
 - A sync no longer deletes and recreates every link to a Windows plugin file
   that already points to the right file, unless `--force` is given.
 - A `moduleinfo.json` with an invalid class ID no longer makes it panic.
+- `yabridgectl sync --prune` no longer deletes folders inside a VST3 plugin's
+  own `Resources` folder whose names end in `.vst3`. It used to follow the
+  bridged bundle's link into the Wine prefix.
+- A plugin directory that does not exist, for instance on a drive that is not
+  mounted, is reported by `sync` and `status`. Its plugins are no longer counted
+  as leftovers that `--prune` removes.
+- Wine's links from `drive_c/users/<user>` to the home directory (`Desktop`,
+  `Downloads`, `Music` and so on) are skipped, so adding a whole prefix no
+  longer scans the home directory or sets up plugin files found there.
+- `yabridge-host.exe` is found next to the libraries in a custom yabridge
+  directory, as yabridge itself finds it, instead of being reported missing and
+  failing the sync.
+- VST3 bundles whose module is named differently from the bundle are set up.
+- The config file is replaced in one step, so a crash while saving it cannot
+  leave it empty, and an empty config file is warned about.
+- `moduleinfo.json` is only rewritten when it changed, and copies of the
+  chainloaders are compared directly instead of by hash, which makes a sync
+  with nothing to do about 10 to 20% faster.
+- A directory inside, or around, an existing plugin directory is refused,
+  since its plugins would be set up twice.
+- A config file that cannot be parsed no longer breaks `--help` and
+  `--version`, a `.dll` that is not a Windows binary counts as a skipped file
+  instead of printing a warning about `winedump`, and an unset `$HOME` no
+  longer makes it panic.
 
 ### New `yabridge.toml` option
 
@@ -216,9 +240,9 @@ work.
 - The plugin libraries and the Wine plugin host only work together when they
   speak the same protocol version. When that changes, a plugin group host from
   the previous version has to exit first, which happens once every host that
-  uses it is closed. 7.0.1, 7.0.2 and 7.0.3 speak the same protocol: an older
-  group host that is still running keeps serving newer plugins, without the
-  Wine plugin host side of the newer fixes, until it exits.
+  uses it is closed. 7.0.1 to 7.0.4 speak the same protocol: an older group
+  host that is still running keeps serving newer plugins, without the Wine
+  plugin host side of the newer fixes, until it exits.
 
 ## Installing
 

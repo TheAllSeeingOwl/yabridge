@@ -6,6 +6,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- yabridgectl: `sync --prune` deleted folders inside a VST3 plugin's own
+  `Resources` folder in the Wine prefix whose names end in `.vst3`. The search
+  for leftover bundles followed the bridged bundle's link to that folder.
+- yabridgectl: a plugin directory that does not exist was treated as empty, so
+  `--prune` removed everything set up for its plugins, without a warning. Both
+  `sync` and `status` now say it is missing, and no leftovers are looked for
+  while it is.
+- yabridgectl: Wine's links from `drive_c/users/<user>` to the home directory
+  are no longer followed, so adding a whole prefix no longer indexes the home
+  directory or sets up plugin files found in it.
+- yabridgectl: `yabridge-host.exe` next to the libraries of a custom yabridge
+  directory is found, as yabridge itself finds it. It was reported missing,
+  and a sync with checks enabled exited with an error.
+- yabridgectl: a VST3 bundle whose module has another name than the bundle
+  was set up as a nested legacy module and removed again by `--prune` in the
+  same run. It is now set up as a bundle.
+- yabridgectl: the config file is written to a temporary file and renamed, so
+  a crash cannot leave it empty, and an empty config file is warned about.
+- yabridgectl: a directory inside or around an existing plugin directory is
+  refused, and existing overlaps are warned about on sync.
+- yabridgectl: a config file that cannot be parsed no longer breaks `--help`
+  and `--version`; a `.dll` that is not a Windows binary counts as skipped
+  instead of printing a `winedump` warning; an unset `$HOME` no longer panics;
+  the missing-library error lists every directory searched; the Wine version
+  is no longer cut by a character; several help and warning texts were wrong.
+- yabridgectl: entries the blacklist check cannot resolve are kept, as without
+  a blacklist, instead of being dropped.
+
+### Changed
+
+- yabridgectl: `moduleinfo.json` is only written when it changed, so DAWs see
+  no new modification time on every sync. Chainloader copies are compared
+  directly instead of by hash (a sync with nothing to do and 704 plugins:
+  190 to 216 ms instead of 215 to 263 ms), and the blacklist resolves each
+  directory once instead of every file (`status` with one blacklist entry: 119
+  to 121 ms instead of 135 to 159 ms).
+- yabridgectl: the hash of `yabridge-host.exe.so` stored in the config uses a
+  fixed function instead of Rust's `DefaultHasher`, which can change between
+  Rust releases. The post-sync Wine check runs once more after updating.
+- Only yabridgectl changed in this release. The protocol is unchanged, so 7.0.1
+  to 7.0.4 plugin libraries and Wine plugin hosts work with each other.
+
 ## [7.0.3] - 2026-12-16
 
 ### Fixed

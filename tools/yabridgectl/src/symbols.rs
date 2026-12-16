@@ -35,6 +35,22 @@ pub struct Pe32Info {
 /// it's not a PE32+ binary or because goblin could not read it and winedump is not installed. This
 /// function will also parse non-native binaries.
 pub fn parse_pe32_binary<P: AsRef<Path>>(binary: P) -> Result<Pe32Info> {
+    // A file without the DOS header's signature is not a Windows binary at all, so it is a
+    // non-plugin file like any other. It used to go through goblin and winedump as well, which
+    // printed a warning about winedump missing and left it out of the skipped files count.
+    let mut signature = [0u8; 2];
+    let is_pe = match File::open(binary.as_ref()) {
+        Ok(mut file) => file.read_exact(&mut signature).is_ok() && &signature == b"MZ",
+        // The parsers below report why the file cannot be read
+        Err(_) => true,
+    };
+    if !is_pe {
+        return Ok(Pe32Info {
+            exports: Vec::new(),
+            is_64_bit: true,
+        });
+    }
+
     parse_pe32_exports_only(&binary)
         .or_else(|_| parse_pe32_goblin(&binary))
         .or_else(|err| {

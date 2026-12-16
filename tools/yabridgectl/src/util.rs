@@ -19,10 +19,8 @@
 use anyhow::{Context, Result, anyhow};
 use colored::Colorize;
 use is_executable::IsExecutable;
-use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
-use std::hash::Hasher;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs as unix_fs;
 use std::os::unix::process::CommandExt;
@@ -234,21 +232,38 @@ fn stderr_with_timeout(command: &mut Command, timeout: Duration) -> std::io::Res
     ))
 }
 
-/// Hash the conetnts of a file as an `i64` using Rust's built in hasher. Collisions are not a big
-/// issue in our situation so we can get away with this.
+/// Hash the contents of a file as an `i64`. This is stored in the config file to notice when
+/// `yabridge-host.exe.so` changes, so it uses its own fixed function: Rust's `DefaultHasher` may
+/// change between Rust releases, which made every toolchain update look like a new yabridge
+/// version. Collisions are not a concern here.
 ///
 /// # Note
 ///
 /// We convert the hash to an i64 because the TOML library can't deserialize large u64 values since
 /// it uses i64s internally.
 pub fn hash_file(file: &Path) -> Result<i64> {
-    let mut hasher = DefaultHasher::new();
-    hasher.write(
-        &fs::read(file)
-            .with_context(|| format!("Could not read contents of '{}'", file.display()))?,
-    );
+    let bytes = fs::read(file)
+        .with_context(|| format!("Could not read contents of '{}'", file.display()))?;
 
-    Ok(hasher.finish() as i64)
+    Ok(stable_hash(&bytes) as i64)
+}
+
+/// FNV-1a over 8-byte words, seeded with the length. Fixed, so the result never changes between
+/// builds or Rust versions.
+fn stable_hash(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    let mut hash = OFFSET_BASIS ^ bytes.len() as u64;
+    let (words, rest) = bytes.as_chunks::<8>();
+    for word in words {
+        hash = (hash ^ u64::from_le_bytes(*word)).wrapping_mul(PRIME);
+    }
+    for &byte in rest {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
+    }
+
+    hash
 }
 
 /// Resolve symlinks in a path, like the `realpath` coreutil, but don't throw any errors of `path`
@@ -303,7 +318,12 @@ fn status_with_timeout(
 /// This is a bit messy, and with yabridge 2.1 automatically searching in `~/.local/share/yabridge`
 /// it's probably not really needed anymore, but it could still be useful in some edge case
 /// scenarios.
-pub fn verify_path_setup() -> Result<bool> {
+pub fn verify_path_setup(files: &config::YabridgeFiles) -> Result<bool> {
+    // yabridge looks for the host next to its own libraries before it searches the search path
+    if files.yabridge_host_exe_is_next_to_libraries() {
+        return Ok(true);
+    }
+
     /// How long the login shell gets to start up and look for the host binary.
     const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -423,7 +443,7 @@ pub fn verify_path_setup() -> Result<bool> {
                     eprintln!(
                         "\n{}",
                         wrap(&format!(
-                            "Warning: '{}' is not present in either '{}' your login shell's \
+                            "Warning: '{}' is neither in '{}' nor in your login shell's \
                              search path. You may not have extracted yabridge's files to the correct location. \
                              See the readme's usage section for more details. Rerun this command to verify \
                              that the variable has been set correctly.\n\
@@ -483,14 +503,17 @@ pub fn verify_wine_setup(config: &mut Config) -> Result<()> {
             )
         })?
         .stdout;
-    // Strip the trailing newline just to make the config file a bit neater
-    let mut wine_version = String::from_utf8_lossy(&wine_version_output).into_owned();
-    wine_version.pop().with_context(|| {
-        format!(
+    // Strip the trailing newline just to make the config file a bit neater. This used to remove the
+    // last character whether or not it was a newline.
+    let wine_version = String::from_utf8_lossy(&wine_version_output)
+        .trim_end()
+        .to_owned();
+    if wine_version.is_empty() {
+        anyhow::bail!(
             "Running '{} --version' resulted in empty output",
             wine_binary
-        )
-    })?;
+        );
+    }
 
     let files = config
         .files()
@@ -692,5 +715,14 @@ mod tests {
         assert!(!is_yabridge_library(&other_link));
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stable_hash_does_not_change() {
+        // The hash is stored in the config file, so it must give the same values in every build.
+        // The expected values come from a separate implementation.
+        assert_eq!(stable_hash(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(stable_hash(b"yabridge"), 0xe917_ad39_6f30_b4bc);
+        assert_eq!(stable_hash(b"yabridge-host.exe.so"), 0x5c5c_f8ff_812f_07e2);
     }
 }

@@ -66,8 +66,39 @@ pub fn add_directory(config: &mut Config, path: PathBuf) -> Result<()> {
         }
     }
 
+    // A directory inside, or around, one that is already registered sets up every plugin in the
+    // overlap twice under two different paths, so the DAW lists them twice
+    let normalized_path = util::normalize_path(&path);
+    for existing_dir in &config.plugin_dirs {
+        if let Some(overlap) = overlapping_directories(&normalized_path, existing_dir) {
+            anyhow::bail!(
+                "'{}' {} the plugin directory '{}', so the plugins in both would be set up twice. \
+                 Remove '{}' first with 'yabridgectl rm' to use this directory instead.",
+                path.display(),
+                overlap,
+                existing_dir.display(),
+                existing_dir.display()
+            );
+        }
+    }
+
     config.plugin_dirs.insert(path);
     config.write()
+}
+
+/// If one of the two directories contains the other, describe how `path` relates to
+/// `existing_dir`. `path` should already be normalized.
+fn overlapping_directories(path: &Path, existing_dir: &Path) -> Option<&'static str> {
+    let existing_dir = util::normalize_path(existing_dir);
+    if path == existing_dir {
+        None
+    } else if path.starts_with(&existing_dir) {
+        Some("is inside")
+    } else if existing_dir.starts_with(path) {
+        Some("contains")
+    } else {
+        None
+    }
 }
 
 /// Remove a direcotry to the plugin locations. The path is assumed to be part of
@@ -190,7 +221,15 @@ pub fn show_status(config: &Config) -> Result<()> {
     for (path, search_results) in results {
         // Always print these paths with trailing slashes for consistency's sake because paths can
         // be added both with and without a trailing slash
-        println!("\n{}", path.join("").display());
+        if path.is_dir() {
+            println!("\n{}", path.join("").display());
+        } else {
+            println!(
+                "\n{} {}",
+                path.join("").display(),
+                "(does not exist, is it on a drive that is not mounted?)".red()
+            );
+        }
 
         for (plugin_path, (plugin, status)) in search_results.installation_status(config) {
             let plugin_type = match plugin {
@@ -290,16 +329,18 @@ pub struct SyncOptions {
 /// `.so` files if the prune option is set.
 pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     let files: YabridgeFiles = config.files()?;
-    let vst2_chainloader_hash = util::hash_file(&files.vst2_chainloader)?;
-    let vst3_chainloader_hash = files
+    // The copies are compared with these byte for byte to see whether they are current. They used
+    // to be compared by hash, which cost hashing every copy on every sync.
+    let vst2_chainloader_contents = util::read(&files.vst2_chainloader)?;
+    let vst3_chainloader_contents = files
         .vst3_chainloader
         .as_ref()
-        .map(|path| util::hash_file(path))
+        .map(util::read)
         .transpose()?;
-    let clap_chainloader_hash = files
+    let clap_chainloader_contents = files
         .clap_chainloader
         .as_ref()
-        .map(|path| util::hash_file(path))
+        .map(util::read)
         .transpose()?;
 
     // Better not add another plugin format!
@@ -329,6 +370,48 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     let results = config
         .search_directories()
         .context("Failure while searching for plugins")?;
+
+    // A plugin directory that does not exist, for instance on a drive that is not mounted, looks
+    // like an empty one. Every file set up for its plugins then counted as a leftover, which
+    // `--prune` removed, without a word about the directory. Leftovers are not looked for while a
+    // plugin directory is missing.
+    let missing_plugin_dirs: Vec<&PathBuf> = config
+        .plugin_dirs
+        .iter()
+        .filter(|dir| !dir.is_dir())
+        .collect();
+    for dir in &missing_plugin_dirs {
+        eprintln!(
+            "{}",
+            util::wrap(&format!(
+                "{}: The plugin directory '{}' does not exist. Is it on a drive that is not \
+                 mounted? Leftover files are not looked for or removed until it is back, or until \
+                 it is removed with 'yabridgectl rm'.\n",
+                "WARNING".red(),
+                dir.display()
+            ))
+        );
+    }
+
+    // `yabridgectl add` refuses overlapping directories, but older configurations can have them
+    for (index, dir) in config.plugin_dirs.iter().enumerate() {
+        let normalized_dir = util::normalize_path(dir);
+        for other_dir in config.plugin_dirs.iter().skip(index + 1) {
+            if let Some(overlap) = overlapping_directories(&normalized_dir, other_dir) {
+                eprintln!(
+                    "{}",
+                    util::wrap(&format!(
+                        "{}: The plugin directory '{}' {} '{}', so the plugins in both are set up \
+                         twice. Remove one of them with 'yabridgectl rm'.\n",
+                        "WARNING".red(),
+                        dir.display(),
+                        overlap,
+                        other_dir.display()
+                    ))
+                );
+            }
+        }
+    }
 
     // Before doing anything, make sure `~/.{clap,vst,vst3}/yabridge` are not symlinks to one of the
     // plugin directories. See
@@ -453,7 +536,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                                 options.force,
                                 InstallationMethod::Copy,
                                 &files.vst2_chainloader,
-                                Some(vst2_chainloader_hash),
+                                Some(vst2_chainloader_contents.as_slice()),
                                 &target_native_plugin_path,
                             )? {
                                 new_plugins.insert(normalized_target_native_plugin_path.clone());
@@ -478,7 +561,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                                 options.force,
                                 InstallationMethod::Copy,
                                 &files.vst2_chainloader,
-                                Some(vst2_chainloader_hash),
+                                Some(vst2_chainloader_contents.as_slice()),
                                 &target_path,
                             )? {
                                 new_plugins.insert(normalized_target_path.clone());
@@ -493,7 +576,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                 // https://developer.steinberg.help/display/VST/Plug-in+Format+Structure#PluginFormatStructure-MergedBundle
                 Plugin::Vst3(module) => {
                     // Only set up VST3 plugins when yabridge has been compiled with VST3 support
-                    if vst3_chainloader_hash.is_none() {
+                    if vst3_chainloader_contents.is_none() {
                         continue;
                     }
 
@@ -530,7 +613,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                         options.force,
                         InstallationMethod::Copy,
                         files.vst3_chainloader.as_ref().unwrap(),
-                        vst3_chainloader_hash,
+                        vst3_chainloader_contents.as_deref(),
                         &target_native_module_path,
                     )? {
                         // We're counting the native `.so` files and not the Windows VST3 plugins
@@ -588,7 +671,13 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                                 let converted_json =
                                     serde_jsonrc::to_string_pretty(&converted_module_info)
                                         .context("Could not format JSON file")?;
-                                util::write(&target_moduleinfo_path, converted_json)
+                                // Only written when it changed: rewriting it on every sync
+                                // changed its modification time each time, which can make a DAW
+                                // rescan the plugin
+                                match fs::read_to_string(&target_moduleinfo_path) {
+                                    Ok(existing) if existing == converted_json => Ok(()),
+                                    _ => util::write(&target_moduleinfo_path, converted_json),
+                                }
                             });
                         match result {
                             Ok(_) => {
@@ -608,7 +697,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                 }
                 Plugin::Clap(clap_plugin) => {
                     // Only set up CLAP plugins when yabridge has been compiled with CLAP support
-                    if clap_chainloader_hash.is_none() {
+                    if clap_chainloader_contents.is_none() {
                         continue;
                     }
 
@@ -646,7 +735,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                         options.force,
                         InstallationMethod::Copy,
                         files.clap_chainloader.as_ref().unwrap(),
-                        clap_chainloader_hash,
+                        clap_chainloader_contents.as_deref(),
                         &target_native_plugin_path,
                     )? {
                         new_plugins.insert(normalized_target_native_plugin_path.clone());
@@ -712,96 +801,75 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     // VST2 installation location setting so switching between the two modes and then pruning works
     // as expected.
     // TODO: Move this elsewhere
-    let centralized_vst2_files = WalkDir::new(&vst2_home)
-        .follow_links(true)
-        .same_file_system(true)
-        .into_iter()
-        .filter_map(|e| {
-            let path = match e {
-                Ok(entry) => entry.path().to_owned(),
-                Err(err) => err.path()?.to_owned(),
+    // Leftovers are only looked for when every plugin directory exists, see above
+    if missing_plugin_dirs.is_empty() {
+        // None of these walks follow symlinks. yabridgectl only creates real directories and
+        // symlinked files in its own directories, and a bridged VST3 bundle's `Contents/Resources`
+        // is a symlink to the plugin's own `Resources` directory in the Wine prefix. Following it
+        // took any directory in there named `*.vst3` for a leftover bundle, and `--prune` then
+        // deleted it from the plugin's installation. A symlinked file is still found, and removing
+        // it removes the link. The yabridge directories themselves may still be symlinks.
+        orphan_files.extend(
+            files_with_extensions(&vst2_home, &["dll", "so"])
+                .filter(|path| !known_centralized_vst2_files.contains(path))
+                .filter_map(get_file_type),
+        );
+        orphan_files.extend(
+            files_with_extensions(&clap_home, &["clap", "clap-win", "so"])
+                .filter(|path| !known_centralized_clap_files.contains(path))
+                .filter_map(get_file_type),
+        );
+
+        // Bundles are looked for without descending into them
+        let mut installed_vst3_bundles: Vec<PathBuf> = Vec::new();
+        let mut walker = WalkDir::new(&vst3_home)
+            .follow_links(false)
+            .same_file_system(true)
+            .into_iter();
+        while let Some(entry) = walker.next() {
+            let Ok(entry) = entry else {
+                continue;
             };
-
-            if !path.is_dir() && matches!(path.extension()?.to_str()?, "dll" | "so") {
-                Some(path)
-            } else {
-                None
+            if entry.depth() > 0
+                && entry.file_type().is_dir()
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    == Some("vst3")
+            {
+                installed_vst3_bundles.push(entry.into_path());
+                walker.skip_current_dir();
             }
-        });
-    let centralized_clap_files = WalkDir::new(&clap_home)
-        .follow_links(true)
-        .same_file_system(true)
-        .into_iter()
-        .filter_map(|e| {
-            let path = match e {
-                Ok(entry) => entry.path().to_owned(),
-                Err(err) => err.path()?.to_owned(),
-            };
-
-            if !path.is_dir() && matches!(path.extension()?.to_str()?, "clap" | "clap-win" | "so") {
-                Some(path)
-            } else {
-                None
-            }
-        });
-    let installed_vst3_bundles = WalkDir::new(&vst3_home)
-        .follow_links(true)
-        .same_file_system(true)
-        .into_iter()
-        .filter_entry(|entry| entry.file_type().is_dir())
-        .filter_map(|e| {
-            let path = match e {
-                Ok(entry) => entry.path().to_owned(),
-                Err(err) => err.path()?.to_owned(),
-            };
-
-            if path.extension()?.to_str()? == "vst3" {
-                Some(path)
-            } else {
-                None
-            }
-        });
-
-    orphan_files.extend(centralized_vst2_files.filter_map(|path| {
-        if known_centralized_vst2_files.contains(&path) {
-            None
-        } else {
-            get_file_type(path)
         }
-    }));
-    orphan_files.extend(centralized_clap_files.filter_map(|path| {
-        if known_centralized_clap_files.contains(&path) {
-            None
-        } else {
-            get_file_type(path)
-        }
-    }));
-    for bundle_path in installed_vst3_bundles {
-        match known_centralized_vst3_files.get(&bundle_path) {
-            None => orphan_files.push(NativeFile::Directory(bundle_path)),
-            Some(managed_vst3_bundle_files) => {
-                // Find orphan files and symlinks within this bundle, such as the 32-bit modules
-                // older versions of yabridgectl set up
-                orphan_files.extend(
-                    WalkDir::new(bundle_path)
-                        .follow_links(false)
-                        .into_iter()
-                        .filter_map(|e| {
-                            let path = match e {
-                                Ok(entry) => entry.path().to_owned(),
-                                Err(err) => err.path()?.to_owned(),
-                            };
 
-                            let managed_file = managed_vst3_bundle_files.contains(&path);
-                            match get_file_type(path)? {
-                                // Don't remove directories, since we're not tracking the
-                                // directories within the bundle
-                                NativeFile::Directory(_) => None,
-                                unknown_file if !managed_file => Some(unknown_file),
-                                _ => None,
-                            }
-                        }),
-                );
+        for bundle_path in installed_vst3_bundles {
+            match known_centralized_vst3_files.get(&bundle_path) {
+                None => orphan_files.push(NativeFile::Directory(bundle_path)),
+                Some(managed_vst3_bundle_files) => {
+                    // Find orphan files and symlinks within this bundle, such as the 32-bit
+                    // modules older versions of yabridgectl set up
+                    orphan_files.extend(
+                        WalkDir::new(bundle_path)
+                            .follow_links(false)
+                            .into_iter()
+                            .filter_map(|e| {
+                                let path = match e {
+                                    Ok(entry) => entry.path().to_owned(),
+                                    Err(err) => err.path()?.to_owned(),
+                                };
+
+                                let managed_file = managed_vst3_bundle_files.contains(&path);
+                                match get_file_type(path)? {
+                                    // Don't remove directories, since we're not tracking the
+                                    // directories within the bundle
+                                    NativeFile::Directory(_) => None,
+                                    unknown_file if !managed_file => Some(unknown_file),
+                                    _ => None,
+                                }
+                            }),
+                    );
+                }
             }
         }
     }
@@ -861,8 +929,6 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
         println!();
     }
 
-    // Don't mind the ugly format string, the existence of the symlink-based installation method
-    // should be hidden as much as possible until it gets removed in yabridge 4.0
     println!(
         "Finished setting up {} plugins ({} new), skipped {} non-plugin .dll files and {} 32-bit \
          plugins",
@@ -881,7 +947,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     // The path setup is to make sure that the `libyabridge-chainloader-{clap,vst2,vst3}.so` copies can
     // find `yabridge-host.exe` and by extension the plugin libraries. That last part should already
     // be the case if we get to this point though.
-    verify_path_setup()?;
+    verify_path_setup(&files)?;
 
     // This check is only performed once per combination of Wine and yabridge versions
     verify_wine_setup(config)?;
@@ -902,12 +968,12 @@ enum InstallationMethod {
 }
 
 /// Create a copy or symlink of `from` to `to`. Depending on `force`, we might not actually create a
-/// new copy or symlink if `to` matches `from_hash`.
+/// new copy or symlink if `to` already has the contents `from_contents`.
 fn install_file(
     force: bool,
     method: InstallationMethod,
     from: &Path,
-    from_hash: Option<i64>,
+    from_contents: Option<&[u8]>,
     to: &Path,
 ) -> Result<bool> {
     // We'll only recreate existing files when updating yabridge, when switching between the symlink
@@ -918,12 +984,12 @@ fn install_file(
     if let Ok(metadata) = fs::symlink_metadata(to) {
         match (force, &method) {
             (false, InstallationMethod::Copy) => {
-                // If the target file is already a real file (not a symlink) and its hash is the
-                // same as that of the `from` file we're trying to copy there, then we don't have to
-                // do anything
-                if let Some(hash) = from_hash
+                // If the target file is already a real file (not a symlink) with the same contents
+                // as the `from` file we're trying to copy there, then we don't have to do anything
+                if let Some(contents) = from_contents
                     && metadata.file_type().is_file()
-                    && util::hash_file(to)? == hash
+                    && metadata.len() == contents.len() as u64
+                    && util::read(to)? == contents
                 {
                     return Ok(false);
                 }
@@ -951,4 +1017,53 @@ fn install_file(
     }
 
     Ok(true)
+}
+
+/// Files with one of `extensions` in one of yabridgectl's own directories, without following
+/// symlinks. See the leftover check in [`do_sync()`].
+fn files_with_extensions(
+    home: &Path,
+    extensions: &'static [&'static str],
+) -> impl Iterator<Item = PathBuf> {
+    WalkDir::new(home)
+        .follow_links(false)
+        .same_file_system(true)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(move |entry| {
+            !entry.file_type().is_dir()
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extensions.contains(&extension))
+        })
+        .map(|entry| entry.into_path())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_plugin_directories() {
+        let base = Path::new("/nonexistent/prefix/drive_c");
+        assert_eq!(
+            overlapping_directories(&base.join("vst2"), base),
+            Some("is inside")
+        );
+        assert_eq!(
+            overlapping_directories(base, &base.join("vst2")),
+            Some("contains")
+        );
+        assert_eq!(overlapping_directories(base, base), None);
+        // A shared prefix of the name is not an overlap
+        assert_eq!(
+            overlapping_directories(
+                Path::new("/nonexistent/vst"),
+                Path::new("/nonexistent/vst3")
+            ),
+            None
+        );
+    }
 }
