@@ -60,8 +60,8 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                     // a flag in the host, so it is called right here. It used
                     // to be run on the host's main thread while the plugin's
                     // calling thread waited for that.
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
                     plugin_proxy.host_->request_restart(plugin_proxy.host_);
 
                     return Ack{};
@@ -69,8 +69,8 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 [&](const clap::host::RequestProcess& request)
                     -> clap::host::RequestProcess::Response {
                     // Thread-safe as well, see above
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
                     plugin_proxy.host_->request_process(plugin_proxy.host_);
 
                     return Ack{};
@@ -131,8 +131,8 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::gui::host::ResizeHintsChanged& request)
                     -> clap::ext::gui::host::ResizeHintsChanged::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     // This callback is thread-safe
                     plugin_proxy.host_extensions_.gui->resize_hints_changed(
@@ -142,8 +142,8 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::gui::host::RequestResize& request)
                     -> clap::ext::gui::host::RequestResize::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     // This callback is thread-safe
                     return plugin_proxy.host_extensions_.gui->request_resize(
@@ -151,8 +151,8 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::gui::host::RequestShow& request)
                     -> clap::ext::gui::host::RequestShow::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     // This callback is thread-safe
                     return plugin_proxy.host_extensions_.gui->request_show(
@@ -160,8 +160,8 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::gui::host::RequestHide& request)
                     -> clap::ext::gui::host::RequestHide::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     // This callback is thread-safe
                     return plugin_proxy.host_extensions_.gui->request_hide(
@@ -169,8 +169,8 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::ext::gui::host::Closed& request)
                     -> clap::ext::gui::host::Closed::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     // This callback is thread-safe
                     plugin_proxy.host_extensions_.gui->closed(
@@ -425,8 +425,8 @@ void ClapPluginBridge::register_plugin_proxy(
                 },
                 [&](const clap::ext::log::host::Log& request)
                     -> clap::ext::log::host::Log::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     plugin_proxy.host_extensions_.log->log(plugin_proxy.host_,
                                                            request.severity,
@@ -436,8 +436,8 @@ void ClapPluginBridge::register_plugin_proxy(
                 },
                 [&](const clap::ext::params::host::RequestFlush& request)
                     -> clap::ext::params::host::RequestFlush::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     plugin_proxy.host_extensions_.params->request_flush(
                         plugin_proxy.host_);
@@ -446,8 +446,8 @@ void ClapPluginBridge::register_plugin_proxy(
                 },
                 [&](const clap::ext::tail::host::Changed& request)
                     -> clap::ext::tail::host::Changed::Response {
-                    const auto& [plugin_proxy, _] =
-                        get_proxy(request.owner_instance_id);
+                    clap_plugin_proxy& plugin_proxy =
+                        get_proxy_unlocked(request.owner_instance_id);
 
                     plugin_proxy.host_extensions_.tail->changed(
                         plugin_proxy.host_);

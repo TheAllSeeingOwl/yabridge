@@ -83,12 +83,13 @@ class ClapPluginBridge : PluginBridge<ClapSockets<std::jthread>> {
 
     /**
      * The same as `get_proxy()`, but without holding on to the lock. This is
-     * for callbacks that wait for the host's main thread. Creating or
-     * destroying an instance of this plugin needs exclusive access to the
-     * proxies and happens on that same main thread, so a callback that held
-     * the lock while waiting for it would never be served and both threads
-     * would wait forever. A proxy that is destroyed while a callback waits
-     * takes the queued callback with it, which ends the wait.
+     * for every callback that calls into the host. Creating or destroying an
+     * instance of this plugin needs exclusive access to the proxies and happens
+     * on the host's main thread, so a callback that held the lock while the
+     * host waited for its main thread, which even the functions CLAP calls
+     * thread-safe are free to do, would never be served and both threads would
+     * wait forever. A proxy that is destroyed while a callback waits for the
+     * main thread takes the queued callback with it, which ends the wait.
      */
     clap_plugin_proxy& get_proxy_unlocked(size_t instance_id);
 

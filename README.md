@@ -37,9 +37,13 @@ which were merged and then finished here:
   that only copies its input, the time yabridge adds to a 64 sample block went
   from about 19 to 11 µs for VST2 and from about 21 to 13 µs for CLAP (median
   over repeated alternating runs), and the rare slow blocks became shorter as
-  well. Setting `YABRIDGE_NO_SHM_CHANNEL` in the host's environment goes back to
-  the socket. The Wine plugin host follows whatever the plugin side chose, so a
-  plugin group shared by hosts with and without the variable works.
+  well. Setting `YABRIDGE_NO_SHM_CHANNEL` goes back to the socket. The side that
+  listens on an audio socket reads it and the other side follows. For VST2 and
+  CLAP that is the plugin side, so the host's environment decides, also for
+  each host sharing a plugin group. For VST3 the Wine plugin host listens, so
+  its environment decides: an individually hosted plugin inherits the host's,
+  and in a plugin group the environment of the host that started the group host
+  counts for every member. Either way, mixed settings work.
 - VST2 MIDI no longer costs a round trip of its own before every block. It
   reaches the plugin on its audio thread together with the audio, as it would on
   Windows. MIDI that a plugin sends while it processes comes back with the
@@ -60,6 +64,12 @@ which were merged and then finished here:
   the first one, because the Wine version shown in the log is looked up once per
   process.
 - Audio threads also set denormals-are-zero, not only flush-to-zero.
+- Large plugin states are no longer copied while they are passed on, and the
+  buffers they go through no longer grow twice. Against the previous release
+  built the same way, saving or loading a 16 MB VST3 state takes about 12 to
+  14 ms instead of about 60, 64 MB about 190 and 237 ms instead of 300 and 380,
+  and loading a 64 MB CLAP state about 260 instead of 288 ms. This happens on
+  the host's GUI thread, for instance at every autosave.
 - Loading plugin state copies the data once less: loading 256 MB went from about
   1.25 to 1.1 s.
 - Audio messages no longer wake the plugin's GUI thread.
@@ -108,8 +118,18 @@ which were merged and then finished here:
   dies.
 - CLAP plugins that call `request_restart()` or `request_process()` from their
   audio thread no longer wait for the host's GUI thread.
-- Host callbacks from VST3 and CLAP plugins no longer hold a lock that creating
-  or removing another instance of the same plugin needs, which could freeze both.
+- Removing one instance of a VST3 or CLAP plugin while another instance in the
+  same Wine plugin host was being set up, activated or given its editor could
+  freeze the host for good, when the host's GUI thread was busy at the same
+  time. This is most likely in plugin groups shared by several hosts.
+- Host callbacks from VST3 and CLAP plugins no longer call the host while
+  holding a lock that creating or removing another instance of the same plugin
+  needs, which could freeze both.
+- VST3 plugins that offer `INoteExpressionPhysicalUIMapping` (mapping MPE
+  controllers to note expressions) were never shown to have it, and the mapping
+  list lost its contents in both directions.
+- A VST3 plugin that asks for a component restart while yabridge fetches its
+  parameter list no longer appears to have no parameters.
 - Many assertions on data from hosts and plugins, which took the host down in
   release builds, are now checks that fail only the call.
 
@@ -188,11 +208,14 @@ work.
 
 ## Known gaps
 
-- The shared memory audio channel has been tested with VST2 and CLAP test
-  plugins, but not yet with a real VST3 plugin in a host.
-- The plugin libraries and the Wine plugin host of a build only work as a pair.
-  After upgrading, a plugin group host from the previous version has to exit
-  first, which happens once every host that uses it is closed.
+- The shared memory audio channel has been tested with VST2, VST3 and CLAP test
+  plugins and test hosts, but not yet with a real VST3 plugin in a host.
+- The plugin libraries and the Wine plugin host only work together when they
+  speak the same protocol version. When that changes, a plugin group host from
+  the previous version has to exit first, which happens once every host that
+  uses it is closed. 7.0.2 speaks the same protocol as 7.0.1: a 7.0.1 group
+  host that is still running keeps serving 7.0.2 plugins, without the Wine
+  plugin host side of the 7.0.2 fixes, until it exits.
 
 ## Installing
 

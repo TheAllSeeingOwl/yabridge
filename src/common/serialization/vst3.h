@@ -397,3 +397,10 @@ struct is_safe_default_response<MessageReference<YaAudioProcessor::Process>>
     : std::false_type {};
 template <>
 struct is_safe_default_response<YaAudioProcessor::Process> : std::false_type {};
+
+// Both are plain `InPlaceVariant{}`s, see `is_plain_request_variant`. The
+// audio processor requests have their own serialization and are not.
+template <>
+struct is_plain_request_variant<Vst3ControlRequest> : std::true_type {};
+template <>
+struct is_plain_request_variant<Vst3CallbackRequest> : std::true_type {};

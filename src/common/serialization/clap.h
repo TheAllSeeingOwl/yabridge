@@ -243,3 +243,15 @@ struct is_safe_default_response<MessageReference<clap::plugin::Process>>
     : std::false_type {};
 template <>
 struct is_safe_default_response<clap::plugin::Process> : std::false_type {};
+
+// These are plain `InPlaceVariant{}`s, see `is_plain_request_variant`.
+// `ClapAudioThreadControlRequest` has its own serialization and is not.
+template <>
+struct is_plain_request_variant<ClapMainThreadControlRequest> : std::true_type {
+};
+template <>
+struct is_plain_request_variant<ClapMainThreadCallbackRequest>
+    : std::true_type {};
+template <>
+struct is_plain_request_variant<ClapAudioThreadCallbackRequest>
+    : std::true_type {};

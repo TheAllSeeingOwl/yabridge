@@ -16,11 +16,31 @@
 
 #pragma once
 
+#include <algorithm>
+
 #include <bitsery/traits/core/std_defaults.h>
 #include <llvm/small-vector.h>
 
 namespace bitsery {
 namespace traits {
+
+/**
+ * Growth for the buffers that requests and responses are serialized into.
+ * bitsery's default grows to 1.5 times the current size, or to exactly what a
+ * write needs if that is more. After one large write, such as a plugin state,
+ * the few fields that follow it then grow the buffer by another half of that
+ * size, which for a freshly allocated buffer means touching all of it. A large
+ * write therefore gets 1/64th of its size as room for what follows.
+ */
+template <typename Buffer>
+inline void increase_serialization_buffer_size(Buffer& container,
+                                               size_t min_size) {
+    size_t new_size =
+        static_cast<size_t>(static_cast<double>(container.size()) * 1.5) + 128;
+    new_size -= new_size % 64;
+    container.resize(
+        std::max({new_size, min_size + min_size / 64, container.capacity()}));
+}
 
 template <typename T, unsigned N>
 struct ContainerTraits<llvm::SmallVector<T, N>>
@@ -30,7 +50,13 @@ struct ContainerTraits<llvm::SmallVector<T, N>>
 
 template <typename T, unsigned N>
 struct BufferAdapterTraits<llvm::SmallVector<T, N>>
-    : public StdContainerForBufferAdapter<llvm::SmallVector<T, N>> {};
+    : public StdContainerForBufferAdapter<llvm::SmallVector<T, N>> {
+    static void increaseBufferSize(llvm::SmallVector<T, N>& container,
+                                   size_t /*curr_size*/,
+                                   size_t min_size) {
+        increase_serialization_buffer_size(container, min_size);
+    }
+};
 
 // And the same extensions again for the type erased version
 
@@ -40,7 +66,13 @@ struct ContainerTraits<llvm::SmallVectorImpl<T>>
 
 template <typename T>
 struct BufferAdapterTraits<llvm::SmallVectorImpl<T>>
-    : public StdContainerForBufferAdapter<llvm::SmallVectorImpl<T>> {};
+    : public StdContainerForBufferAdapter<llvm::SmallVectorImpl<T>> {
+    static void increaseBufferSize(llvm::SmallVectorImpl<T>& container,
+                                   size_t /*curr_size*/,
+                                   size_t min_size) {
+        increase_serialization_buffer_size(container, min_size);
+    }
+};
 
 }  // namespace traits
 }  // namespace bitsery

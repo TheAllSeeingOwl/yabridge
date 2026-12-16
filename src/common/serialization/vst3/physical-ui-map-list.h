@@ -53,8 +53,14 @@ class YaPhysicalUIMapList {
 
     template <typename S>
     void serialize(S& s) {
-        s.container(maps_, 1 << 31);
+        s.container(maps_, max_num_maps);
     }
+
+    /**
+     * There are three physical UI types in the SDK. The old limit, `1 << 31`,
+     * overflowed an `int`.
+     */
+    static constexpr size_t max_num_maps = 1 << 16;
 
     std::vector<Steinberg::Vst::PhysicalUIMap> maps_;
 };
@@ -62,7 +68,7 @@ class YaPhysicalUIMapList {
 namespace Steinberg {
 namespace Vst {
 template <typename S>
-void serialize(S& s, PhysicalUIMap map) {
+void serialize(S& s, PhysicalUIMap& map) {
     s.value4b(map.physicalUITypeID);
     s.value4b(map.noteExpressionTypeID);
 }

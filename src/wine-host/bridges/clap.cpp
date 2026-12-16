@@ -261,7 +261,8 @@ void ClapBridge::run() {
                     .get();
             },
             [&](clap::plugin::Init& request) -> clap::plugin::Init::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return main_context_
                     .run_in_context([&, plugin = instance.plugin.get(),
@@ -317,7 +318,8 @@ void ClapBridge::run() {
             },
             [&](clap::plugin::Activate& request)
                 -> clap::plugin::Activate::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get()]() {
@@ -338,7 +340,8 @@ void ClapBridge::run() {
             },
             [&](clap::plugin::Deactivate& request)
                 -> clap::plugin::Deactivate::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get()]() {
@@ -349,7 +352,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::audio_ports::plugin::Count& request)
                 -> clap::ext::audio_ports::plugin::Count::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -358,7 +362,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::audio_ports::plugin::Get& request)
                 -> clap::ext::audio_ports::plugin::Get::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -375,7 +380,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::audio_ports_config::plugin::Count& request)
                 -> clap::ext::audio_ports_config::plugin::Count::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -384,7 +390,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::audio_ports_config::plugin::Get& request)
                 -> clap::ext::audio_ports_config::plugin::Get::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -400,7 +407,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::audio_ports_config::plugin::Select& request)
                 -> clap::ext::audio_ports_config::plugin::Select::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                         [&, plugin = instance.plugin.get(),
@@ -412,7 +420,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::IsApiSupported& request)
                 -> clap::ext::gui::plugin::IsApiSupported::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // See below and the comment in `host-proxy.cpp` for why this is
                 // sprinkled all over the place
@@ -439,7 +448,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::Create& request)
                 -> clap::ext::gui::plugin::Create::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -460,7 +470,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::Destroy& request)
                 -> clap::ext::gui::plugin::Destroy::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -476,7 +487,8 @@ void ClapBridge::run() {
             },
             [&](clap::ext::gui::plugin::SetScale& request)
                 -> clap::ext::gui::plugin::SetScale::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 if (config_.editor_disable_host_scaling) {
                     std::cerr << "The host requested the editor GUI to be "
@@ -496,7 +508,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::GetSize& request)
                 -> clap::ext::gui::plugin::GetSize::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -512,7 +525,8 @@ void ClapBridge::run() {
             },
             [&](clap::ext::gui::plugin::CanResize& request)
                 -> clap::ext::gui::plugin::CanResize::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -522,7 +536,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::GetResizeHints& request)
                 -> clap::ext::gui::plugin::GetResizeHints::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread([&,
                                                           plugin =
@@ -543,7 +558,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::AdjustSize& request)
                 -> clap::ext::gui::plugin::AdjustSize::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -561,7 +577,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::SetSize& request)
                 -> clap::ext::gui::plugin::SetSize::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -596,7 +613,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::SetParent& request)
                 -> clap::ext::gui::plugin::SetParent::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // NOTE: This one in particular needs the mutual recursion
                 //       because Surge XT calls this function immediately when
@@ -643,7 +661,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::Show& request)
                 -> clap::ext::gui::plugin::Show::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We don't need any special handling for our editor window, but
                 // the plugin may use these functions to suspend drawing or stop
@@ -656,7 +675,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::gui::plugin::Hide& request)
                 -> clap::ext::gui::plugin::Hide::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -666,7 +686,8 @@ void ClapBridge::run() {
             },
             [&](clap::ext::latency::plugin::Get& request)
                 -> clap::ext::latency::plugin::Get::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple lookups
                 // to avoid the synchronisation costs in hot code paths
@@ -674,7 +695,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::note_name::plugin::Count& request)
                 -> clap::ext::note_name::plugin::Count::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -683,7 +705,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::note_name::plugin::Get& request)
                 -> clap::ext::note_name::plugin::Get::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -699,7 +722,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::note_ports::plugin::Count& request)
                 -> clap::ext::note_ports::plugin::Count::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -708,7 +732,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::note_ports::plugin::Get& request)
                 -> clap::ext::note_ports::plugin::Get::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -725,7 +750,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::params::plugin::GetInfos& request)
                 -> clap::ext::params::plugin::GetInfos::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths.
@@ -762,7 +788,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::params::plugin::GetValue& request)
                 -> clap::ext::params::plugin::GetValue::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -778,7 +805,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::params::plugin::ValueToText& request)
                 -> clap::ext::params::plugin::ValueToText::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -798,7 +826,8 @@ void ClapBridge::run() {
             },
             [&](const clap::ext::params::plugin::TextToValue& request)
                 -> clap::ext::params::plugin::TextToValue::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // We'll ignore the main thread requirement for simple array
                 // lookups to avoid the synchronisation costs in hot code paths
@@ -816,7 +845,7 @@ void ClapBridge::run() {
             [&](clap::ext::render::plugin::HasHardRealtimeRequirement& request)
                 -> clap::ext::render::plugin::HasHardRealtimeRequirement::
                     Response {
-                        const auto& [instance, _] =
+                        ClapPluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return do_mutual_recursion_on_gui_thread(
@@ -829,7 +858,8 @@ void ClapBridge::run() {
                     },
             [&](clap::ext::render::plugin::Set& request)
                 -> clap::ext::render::plugin::Set::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -847,7 +877,8 @@ void ClapBridge::run() {
             },
             [&](clap::ext::state::plugin::Save& request)
                 -> clap::ext::state::plugin::Save::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -864,7 +895,8 @@ void ClapBridge::run() {
             },
             [&](clap::ext::state::plugin::Load& request)
                 -> clap::ext::state::plugin::Load::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -874,7 +906,8 @@ void ClapBridge::run() {
             },
             [&](clap::ext::voice_info::plugin::Get& request)
                 -> clap::ext::voice_info::plugin::Get::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                ClapPluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return do_mutual_recursion_on_gui_thread(
                     [&, plugin = instance.plugin.get(),
@@ -897,7 +930,7 @@ void ClapBridge::run() {
 bool ClapBridge::resize_editor(size_t instance_id,
                                uint16_t width,
                                uint16_t height) {
-    const auto& [instance, _] = get_instance(instance_id);
+    ClapPluginInstance& instance = get_instance(instance_id);
 
     if (instance.editor) {
         instance.editor->resize(width, height);
@@ -908,7 +941,7 @@ bool ClapBridge::resize_editor(size_t instance_id,
 }
 
 std::optional<Size> ClapBridge::editor_size(size_t instance_id) {
-    const auto& [instance, _] = get_instance(instance_id);
+    ClapPluginInstance& instance = get_instance(instance_id);
 
     if (instance.editor) {
         return instance.editor->size();
@@ -921,12 +954,10 @@ void ClapBridge::close_sockets() {
     sockets_.close();
 }
 
-std::pair<ClapPluginInstance&, std::shared_lock<std::shared_mutex>>
-ClapBridge::get_instance(size_t instance_id) {
+ClapPluginInstance& ClapBridge::get_instance(size_t instance_id) {
     std::shared_lock lock(object_instances_mutex_);
 
-    return std::pair<ClapPluginInstance&, std::shared_lock<std::shared_mutex>>(
-        object_instances_.at(instance_id), std::move(lock));
+    return object_instances_.at(instance_id);
 }
 
 size_t ClapBridge::generate_instance_id() noexcept {
@@ -936,7 +967,7 @@ size_t ClapBridge::generate_instance_id() noexcept {
 std::optional<AudioShmBuffer::Config> ClapBridge::setup_shared_audio_buffers(
     size_t instance_id,
     const clap::plugin::Activate& activate_request) {
-    const auto& [instance, _] = get_instance(instance_id);
+    ClapPluginInstance& instance = get_instance(instance_id);
 
     const clap_plugin_t* plugin = instance.plugin.get();
     const clap_plugin_audio_ports_t* audio_ports =
@@ -1106,27 +1137,24 @@ void ClapBridge::register_plugin_instance(
         sockets_.add_audio_thread_and_listen_control(
             instance_id, socket_listening_latch,
             overload{
-                [&](const clap::plugin::StartProcessing& request)
+                [&](const clap::plugin::StartProcessing&)
                     -> clap::plugin::StartProcessing::Response {
-                    const auto& [instance, _] =
-                        get_instance(request.instance_id);
+                    ClapPluginInstance& instance = *this_instance;
 
                     return instance.plugin->start_processing(
                         instance.plugin.get());
                 },
-                [&](const clap::plugin::StopProcessing& request)
+                [&](const clap::plugin::StopProcessing&)
                     -> clap::plugin::StopProcessing::Response {
-                    const auto& [instance, _] =
-                        get_instance(request.instance_id);
+                    ClapPluginInstance& instance = *this_instance;
 
                     instance.plugin->stop_processing(instance.plugin.get());
 
                     return Ack{};
                 },
-                [&](const clap::plugin::Reset& request)
+                [&](const clap::plugin::Reset&)
                     -> clap::plugin::Reset::Response {
-                    const auto& [instance, _] =
-                        get_instance(request.instance_id);
+                    ClapPluginInstance& instance = *this_instance;
 
                     instance.plugin->reset(instance.plugin.get());
 
@@ -1195,8 +1223,7 @@ void ClapBridge::register_plugin_instance(
                 },
                 [&](clap::ext::params::plugin::Flush& request)
                     -> clap::ext::params::plugin::Flush::Response {
-                    const auto& [instance, _] =
-                        get_instance(request.instance_id);
+                    ClapPluginInstance& instance = *this_instance;
 
                     clap::events::EventList out{};
                     instance.extensions.params->flush(instance.plugin.get(),
@@ -1206,10 +1233,9 @@ void ClapBridge::register_plugin_instance(
                     return clap::ext::params::plugin::FlushResponse{
                         .out = std::move(out)};
                 },
-                [&](const clap::ext::tail::plugin::Get& request)
+                [&](const clap::ext::tail::plugin::Get&)
                     -> clap::ext::tail::plugin::Get::Response {
-                    const auto& [instance, _] =
-                        get_instance(request.instance_id);
+                    ClapPluginInstance& instance = *this_instance;
 
                     return instance.extensions.tail->get(instance.plugin.get());
                 },

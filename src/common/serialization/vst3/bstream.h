@@ -55,6 +55,19 @@ class YaBStream : public Steinberg::IBStream,
 
     virtual ~YaBStream() noexcept;
 
+    /**
+     * Moving hands the data over instead of copying it. Without these the
+     * virtual destructor leaves only the implicit copy, so every move of a
+     * request or response holding a stream (the variant handling on the
+     * receiving side, returning `getState()`'s result) copied the whole
+     * state. The reference count is never taken over: a moved-to or copied
+     * stream is a separate object.
+     */
+    YaBStream(YaBStream&& other) noexcept;
+    YaBStream& operator=(YaBStream&& other) noexcept;
+    YaBStream(const YaBStream& other);
+    YaBStream& operator=(const YaBStream& other);
+
     DECLARE_FUNKNOWN_METHODS
 
     /**

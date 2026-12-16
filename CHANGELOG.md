@@ -6,6 +6,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- VST3: a host could hang for good when one plugin instance was destroyed
+  while `setupProcessing()` or an editor's `attached()` was in progress for
+  another instance of the same plugin host and the host's GUI thread was busy.
+  This is most likely in plugin groups shared by several hosts. The Wine plugin
+  host now only locks its instance list for the lookup itself, and the audio
+  threads no longer take that lock at all. This predates the fork.
+- CLAP: the same hang, with `activate()`, `deactivate()`, state and GUI calls
+  in place of `setupProcessing()`. Since CLAP hosts make these calls from their
+  main thread, it takes a plugin group shared by several hosts. Fixed the same
+  way.
+- VST3: if a plugin requested a component restart while yabridge fetched its
+  parameter list, the host was told the plugin had no parameters.
+- VST3: `INoteExpressionPhysicalUIMapping` was never offered to the host, and
+  the mapping list lost its contents in both directions. Both fixed; this
+  predates the fork.
+- VST3: the callbacks for context menus, connection proxy messages, the host
+  name and interface queries no longer call the host with yabridge's
+  plugin-object list locked, which could deadlock against the host's GUI
+  thread releasing another object of the same plugin. The CLAP callbacks that
+  call into the host no longer hold that lock either. Context menu lookups on
+  both sides now take the menu list's mutex.
+- The README and the 7.0.1 notes said the plugin side decides whether VST3 uses
+  shared memory. For VST3 the Wine plugin host's environment decides; mixed
+  settings still work.
+
+### Changed
+
+- Large plugin states are faster to save and load. Moving a VST3 state now
+  hands the data over instead of copying it, sending a VST3 or CLAP request no
+  longer copies it into a variant first, and the fields after a large blob no
+  longer grow the serialization buffer by another half. Against 7.0.1 built
+  the same way, a 16 MB VST3 state went from about 60 to 12 ms to load and from
+  about 60 to 14 ms to save, a 64 MB one from about 300 to 190 ms and from
+  about 380 to 237 ms. A 64 MB CLAP state loads in about 260 instead of 288 ms,
+  a 16 MB one in about 39 instead of 45 ms. States up to a few MB take as long
+  as before.
+- The protocol is unchanged, so 7.0.1 and 7.0.2 plugin libraries and Wine
+  plugin hosts work with each other. A 7.0.1 plugin group host that is still
+  running keeps serving 7.0.2 plugins, without the Wine plugin host side of
+  these fixes, until it exits.
+
 ## [7.0.1] - 2026-12-16
 
 ### Breaking changes

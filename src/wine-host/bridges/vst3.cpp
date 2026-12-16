@@ -244,7 +244,7 @@ void Vst3Bridge::run() {
                         // drop it here as well, along with the `IPlugFrame`
                         // proxy object it may have received in
                         // `IPlugView::setFrame()`.
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         // We only keep the most recently created view. A host
@@ -319,7 +319,7 @@ void Vst3Bridge::run() {
                 }
 
                 const size_t instance_id = register_object_instance(object);
-                const auto& [instance, _] = get_instance(instance_id);
+                Vst3PluginInstance& instance = get_instance(instance_id);
 
                 // This is where the magic happens. Here we deduce which
                 // interfaces are supported by this object so we can create
@@ -353,7 +353,7 @@ void Vst3Bridge::run() {
                 // NOTE: We also try to handle mutual recursion here, in case
                 //       this happens during a resize
                 return do_mutual_recursion_on_gui_thread([&]() -> tresult {
-                    const auto& [instance, _] =
+                    Vst3PluginInstance& instance =
                         get_instance(request.instance_id);
 
                     // This same function is defined in both `IComponent` and
@@ -376,7 +376,7 @@ void Vst3Bridge::run() {
                 //       call `getState()` while opening a popup menu
                 const tresult result = do_mutual_recursion_on_gui_thread(
                     [&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         // This same function is defined in both `IComponent`
@@ -401,7 +401,7 @@ void Vst3Bridge::run() {
                     SetAudioPresentationLatencySamples::Response {
                         return main_context_
                             .run_in_context([&]() -> tresult {
-                                const auto& [instance, _] =
+                                Vst3PluginInstance& instance =
                                     get_instance(request.instance_id);
 
                                 return instance.interfaces
@@ -416,7 +416,7 @@ void Vst3Bridge::run() {
                 -> YaAutomationState::SetAutomationState::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.automation_state
@@ -442,9 +442,9 @@ void Vst3Bridge::run() {
                             overload{
                                 [&](const native_size_t& other_instance_id)
                                     -> tresult {
-                                    const auto& [this_instance, _] =
+                                    Vst3PluginInstance& this_instance =
                                         get_instance(request.instance_id);
-                                    const auto& [other_instance, _2] =
+                                    Vst3PluginInstance& other_instance =
                                         get_instance(other_instance_id);
 
                                     return this_instance.interfaces
@@ -454,7 +454,7 @@ void Vst3Bridge::run() {
                                 },
                                 [&](Vst3ConnectionPointProxy::ConstructArgs&
                                         args) -> tresult {
-                                    const auto& [this_instance, _] =
+                                    Vst3PluginInstance& this_instance =
                                         get_instance(request.instance_id);
 
                                     this_instance.connection_point_proxy =
@@ -475,7 +475,7 @@ void Vst3Bridge::run() {
                 -> YaConnectionPoint::Disconnect::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [this_instance, _] =
+                        Vst3PluginInstance& this_instance =
                             get_instance(request.instance_id);
 
                         // If the objects were connected directly we can also
@@ -483,7 +483,7 @@ void Vst3Bridge::run() {
                         // them from our proxy object and then destroy that
                         // proxy object.
                         if (request.other_instance_id) {
-                            const auto& [other_instance, _2] =
+                            Vst3PluginInstance& other_instance =
                                 get_instance(*request.other_instance_id);
 
                             return this_instance.interfaces.connection_point
@@ -519,7 +519,7 @@ void Vst3Bridge::run() {
                 //       solution for this (and bypassing Ardour's connection
                 //       proxies sort of goes against the idea behind yabridge)
                 return do_mutual_recursion_on_gui_thread([&]() -> tresult {
-                    const auto& [this_instance, _] =
+                    Vst3PluginInstance& this_instance =
                         get_instance(request.instance_id);
 
                     return this_instance.interfaces.connection_point->notify(
@@ -528,7 +528,7 @@ void Vst3Bridge::run() {
             },
             [&](YaContextMenuTarget::ExecuteMenuItem& request)
                 -> YaContextMenuTarget::ExecuteMenuItem::Response {
-                const auto& [instance, _] =
+                Vst3PluginInstance& instance =
                     get_instance(request.owner_instance_id);
 
                 // This is of course only used for calling plugin defined
@@ -536,22 +536,32 @@ void Vst3Bridge::run() {
                 // host calls their own targets for whatever reason. A tag
                 // without a target used to insert a null pointer here and
                 // call through it.
-                auto& targets = instance.registered_context_menus
-                                    .at(request.context_menu_id)
-                                    .get()
-                                    .plugin_targets_;
-                const auto target = targets.find(request.target_tag);
-                if (target == targets.end() || !target->second) {
+                // The target is looked up with the menu registry locked and
+                // called without it
+                Steinberg::IPtr<Steinberg::Vst::IContextMenuTarget> target;
+                {
+                    std::lock_guard lock(
+                        instance.registered_context_menus_mutex);
+                    auto& targets = instance.registered_context_menus
+                                        .at(request.context_menu_id)
+                                        .get()
+                                        .plugin_targets_;
+                    if (const auto it = targets.find(request.target_tag);
+                        it != targets.end()) {
+                        target = it->second;
+                    }
+                }
+                if (!target) {
                     return Steinberg::kInvalidArgument;
                 }
 
-                return target->second->executeMenuItem(request.tag);
+                return target->executeMenuItem(request.tag);
             },
             [&](YaEditController::SetComponentState& request)
                 -> YaEditController::SetComponentState::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.edit_controller
@@ -561,7 +571,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaEditController::GetParameterInfos& request)
                 -> YaEditController::GetParameterInfos::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // This is an optimization mostly for Kontakt, which may tell
                 // tell the host to rescan its 3000 parameters hundreds of times
@@ -591,7 +602,8 @@ void Vst3Bridge::run() {
             [&](const YaEditController::GetParamStringByValue& request)
                 -> YaEditController::GetParamStringByValue::Response {
                 Steinberg::Vst::String128 string{0};
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 const tresult result =
                     instance.interfaces.edit_controller->getParamStringByValue(
@@ -603,7 +615,8 @@ void Vst3Bridge::run() {
             [&](const YaEditController::GetParamValueByString& request)
                 -> YaEditController::GetParamValueByString::Response {
                 Steinberg::Vst::ParamValue value_normalized;
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 const tresult result =
                     instance.interfaces.edit_controller->getParamValueByString(
@@ -617,7 +630,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaEditController::NormalizedParamToPlain& request)
                 -> YaEditController::NormalizedParamToPlain::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.edit_controller
                     ->normalizedParamToPlain(request.id,
@@ -625,14 +639,16 @@ void Vst3Bridge::run() {
             },
             [&](const YaEditController::PlainParamToNormalized& request)
                 -> YaEditController::PlainParamToNormalized::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.edit_controller
                     ->plainParamToNormalized(request.id, request.plain_value);
             },
             [&](const YaEditController::GetParamNormalized& request)
                 -> YaEditController::GetParamNormalized::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.edit_controller->getParamNormalized(
                     request.id);
@@ -645,7 +661,7 @@ void Vst3Bridge::run() {
                 //       relay the parameter change the plugin has just
                 //       announced.
                 return do_mutual_recursion_on_off_thread([&]() -> tresult {
-                    const auto& [instance, _] =
+                    Vst3PluginInstance& instance =
                         get_instance(request.instance_id);
 
                     return instance.interfaces.edit_controller
@@ -656,7 +672,7 @@ void Vst3Bridge::run() {
                 -> YaEditController::SetComponentHandler::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         // If the host passed a valid component handler, then
@@ -690,7 +706,7 @@ void Vst3Bridge::run() {
                         .run_in_context(
                             [&]() -> std::optional<
                                       Vst3PlugViewProxy::ConstructArgs> {
-                                const auto& [instance, _] =
+                                Vst3PluginInstance& instance =
                                     get_instance(request.instance_id);
 
                                 Steinberg::IPtr<Steinberg::IPlugView> plug_view(
@@ -726,7 +742,8 @@ void Vst3Bridge::run() {
                 -> YaEditController2::SetKnobMode::Response {
                 // We'll ignore the UI thread requirement for the parameter
                 // functions
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.edit_controller_2->setKnobMode(
                     request.mode);
@@ -735,7 +752,7 @@ void Vst3Bridge::run() {
                 -> YaEditController2::OpenHelp::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.edit_controller_2->openHelp(
@@ -747,7 +764,7 @@ void Vst3Bridge::run() {
                 -> YaEditController2::OpenAboutBox::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.edit_controller_2
@@ -759,7 +776,8 @@ void Vst3Bridge::run() {
                 -> YaEditControllerHostEditing::BeginEditFromHost::Response {
                 // We'll ignore the UI thread requirement for the parameter
                 // functions
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.edit_controller_host_editing
                     ->beginEditFromHost(request.param_id);
@@ -768,7 +786,8 @@ void Vst3Bridge::run() {
                 -> YaEditControllerHostEditing::EndEditFromHost::Response {
                 // We'll ignore the UI thread requirement for the parameter
                 // functions
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.edit_controller_host_editing
                     ->endEditFromHost(request.param_id);
@@ -780,7 +799,7 @@ void Vst3Bridge::run() {
                 // main thread
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.info_listener
@@ -790,14 +809,16 @@ void Vst3Bridge::run() {
             },
             [&](const YaKeyswitchController::GetKeyswitchCount& request)
                 -> YaKeyswitchController::GetKeyswitchCount::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.keyswitch_controller
                     ->getKeyswitchCount(request.bus_index, request.channel);
             },
             [&](const YaKeyswitchController::GetKeyswitchInfo& request)
                 -> YaKeyswitchController::GetKeyswitchInfo::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 Steinberg::Vst::KeyswitchInfo info{};
                 const tresult result =
@@ -812,7 +833,7 @@ void Vst3Bridge::run() {
                 -> YaMidiLearn::OnLiveMIDIControllerInput::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.midi_learn
@@ -824,7 +845,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaMidiMapping::GetMidiControllerAssignment& request)
                 -> YaMidiMapping::GetMidiControllerAssignment::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 Steinberg::Vst::ParamID id;
                 const tresult result =
@@ -838,7 +860,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaMidiMapping::GetMidiControllerAssignments& request)
                 -> YaMidiMapping::GetMidiControllerAssignments::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 // The order of these has to match the index the other side
                 // computes, see `GetMidiControllerAssignmentsResponse`
@@ -869,7 +892,7 @@ void Vst3Bridge::run() {
                     request)
                 -> YaNoteExpressionController::GetNoteExpressionCount::
                     Response {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.note_expression_controller
@@ -879,7 +902,8 @@ void Vst3Bridge::run() {
             [&](const YaNoteExpressionController::GetNoteExpressionInfo&
                     request)
                 -> YaNoteExpressionController::GetNoteExpressionInfo::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 Steinberg::Vst::NoteExpressionTypeInfo info{};
                 const tresult result =
@@ -896,7 +920,7 @@ void Vst3Bridge::run() {
                     GetNoteExpressionStringByValue& request)
                 -> YaNoteExpressionController::GetNoteExpressionStringByValue::
                     Response {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         Steinberg::Vst::String128 string{0};
@@ -916,7 +940,7 @@ void Vst3Bridge::run() {
                     GetNoteExpressionValueByString& request)
                 -> YaNoteExpressionController::GetNoteExpressionValueByString::
                     Response {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         Steinberg::Vst::NoteExpressionValue value_normalized;
@@ -937,7 +961,7 @@ void Vst3Bridge::run() {
                     request)
                 -> YaNoteExpressionPhysicalUIMapping::GetNotePhysicalUIMapping::
                     Response {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         Steinberg::Vst::PhysicalUIMapList reconstructed_list =
@@ -956,7 +980,7 @@ void Vst3Bridge::run() {
                     },
             [&](const YaParameterFinder::FindParameter& request)
                 -> YaParameterFinder::FindParameter::Response {
-                const auto& [instance, _] =
+                Vst3PluginInstance& instance =
                     get_instance(request.owner_instance_id);
 
                 Steinberg::Vst::ParamID result_tag;
@@ -972,7 +996,7 @@ void Vst3Bridge::run() {
                     request)
                 -> YaParameterFunctionName::GetParameterIDFromFunctionName::
                     Response {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         Steinberg::Vst::ParamID param_id;
@@ -988,7 +1012,7 @@ void Vst3Bridge::run() {
                     },
             [&](const YaPlugView::IsPlatformTypeSupported& request)
                 -> YaPlugView::IsPlatformTypeSupported::Response {
-                const auto& [instance, _] =
+                Vst3PluginInstance& instance =
                     get_instance(request.owner_instance_id);
 
                 // The host will of course want to pass an X11 window ID for the
@@ -1004,7 +1028,7 @@ void Vst3Bridge::run() {
             },
             [&](const YaPlugView::Attached& request)
                 -> YaPlugView::Attached::Response {
-                const auto& [instance, _] =
+                Vst3PluginInstance& instance =
                     get_instance(request.owner_instance_id);
 
                 const std::string type =
@@ -1156,7 +1180,7 @@ void Vst3Bridge::run() {
                 -> YaPlugView::Removed::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         // Cleanup is handled through RAII
@@ -1174,7 +1198,7 @@ void Vst3Bridge::run() {
                 // redraw, they all have to be called from the UI thread
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         return instance.plug_view_instance->plug_view->onWheel(
@@ -1186,7 +1210,7 @@ void Vst3Bridge::run() {
                 -> YaPlugView::OnKeyDown::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         return instance.plug_view_instance->plug_view
@@ -1199,7 +1223,7 @@ void Vst3Bridge::run() {
                 -> YaPlugView::OnKeyUp::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         return instance.plug_view_instance->plug_view->onKeyUp(
@@ -1215,7 +1239,7 @@ void Vst3Bridge::run() {
                 Steinberg::ViewRect size{};
                 const tresult result = do_mutual_recursion_on_gui_thread(
                     [&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
                         std::lock_guard lock(instance.get_size_mutex);
 
@@ -1253,7 +1277,7 @@ void Vst3Bridge::run() {
                 //       this function for more information on how this works.
                 return do_mutual_recursion_on_gui_thread(
                     [&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         const tresult result =
@@ -1282,7 +1306,7 @@ void Vst3Bridge::run() {
                 return main_context_
                     .run_in_context(
                         [&]() -> tresult {
-                            const auto& [instance, _] =
+                            Vst3PluginInstance& instance =
                                 get_instance(request.owner_instance_id);
 
                             return instance.plug_view_instance->plug_view
@@ -1298,7 +1322,7 @@ void Vst3Bridge::run() {
                 // here anyways
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         // If the host passed a valid `IPlugFrame*`, then We'll
@@ -1327,7 +1351,7 @@ void Vst3Bridge::run() {
                 // functions from the GUI thread, including this one
                 return do_mutual_recursion_on_gui_thread(
                     [&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         return instance.plug_view_instance->plug_view
@@ -1339,7 +1363,7 @@ void Vst3Bridge::run() {
                 -> YaPlugView::CheckSizeConstraint::Response {
                 const tresult result = do_mutual_recursion_on_gui_thread(
                     [&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.owner_instance_id);
 
                         return instance.plug_view_instance->plug_view
@@ -1365,7 +1389,7 @@ void Vst3Bridge::run() {
                         } else {
                             return main_context_
                                 .run_in_context([&]() -> tresult {
-                                    const auto& [instance, _] =
+                                    Vst3PluginInstance& instance =
                                         get_instance(request.owner_instance_id);
 
                                     return instance.plug_view_instance
@@ -1383,7 +1407,7 @@ void Vst3Bridge::run() {
                 return main_context_
                     .run_in_context([&]()
                                         -> Vst3PluginProxy::InitializeResponse {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         // We'll create a proxy object for the host context
@@ -1434,7 +1458,7 @@ void Vst3Bridge::run() {
                 -> YaPluginBase::Terminate::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         // HACK: New (anno May/June 2022) Arturia VST3 plugins
@@ -1453,7 +1477,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaProgramListData::ProgramDataSupported& request)
                 -> YaProgramListData::ProgramDataSupported::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.program_list_data
                     ->programDataSupported(request.list_id);
@@ -1462,7 +1487,7 @@ void Vst3Bridge::run() {
                     GetProcessContextRequirements& request)
                 -> YaProcessContextRequirements::GetProcessContextRequirements::
                     Response {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.process_context_requirements
@@ -1473,7 +1498,7 @@ void Vst3Bridge::run() {
                 return main_context_
                     .run_in_context(
                         [&]() -> YaProgramListData::GetProgramDataResponse {
-                            const auto& [instance, _] =
+                            Vst3PluginInstance& instance =
                                 get_instance(request.instance_id);
 
                             const tresult result =
@@ -1492,7 +1517,7 @@ void Vst3Bridge::run() {
                 -> YaProgramListData::SetProgramData::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.program_list_data
@@ -1504,7 +1529,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaUnitData::UnitDataSupported& request)
                 -> YaUnitData::UnitDataSupported::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.unit_data->unitDataSupported(
                     request.unit_id);
@@ -1513,7 +1539,7 @@ void Vst3Bridge::run() {
                 -> YaUnitData::GetUnitData::Response {
                 return main_context_
                     .run_in_context([&]() -> YaUnitData::GetUnitDataResponse {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         const tresult result =
@@ -1529,7 +1555,7 @@ void Vst3Bridge::run() {
                 -> YaUnitData::SetUnitData::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.unit_data->setUnitData(
@@ -1554,13 +1580,15 @@ void Vst3Bridge::run() {
             },
             [&](const YaUnitInfo::GetUnitCount& request)
                 -> YaUnitInfo::GetUnitCount::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.unit_info->getUnitCount();
             },
             [&](const YaUnitInfo::GetUnitInfo& request)
                 -> YaUnitInfo::GetUnitInfo::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 Steinberg::Vst::UnitInfo info{};
                 const tresult result =
@@ -1572,13 +1600,15 @@ void Vst3Bridge::run() {
             },
             [&](const YaUnitInfo::GetProgramListCount& request)
                 -> YaUnitInfo::GetProgramListCount::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.unit_info->getProgramListCount();
             },
             [&](const YaUnitInfo::GetProgramListInfo& request)
                 -> YaUnitInfo::GetProgramListInfo::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 Steinberg::Vst::ProgramListInfo info{};
                 const tresult result =
@@ -1597,7 +1627,7 @@ void Vst3Bridge::run() {
                 //       same thread when that happens.
                 const tresult result =
                     do_mutual_recursion_on_off_thread([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.unit_info->getProgramName(
@@ -1609,7 +1639,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaUnitInfo::GetProgramInfo& request)
                 -> YaUnitInfo::GetProgramInfo::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 Steinberg::Vst::String128 attribute_value{0};
                 const tresult result =
@@ -1623,14 +1654,16 @@ void Vst3Bridge::run() {
             },
             [&](const YaUnitInfo::HasProgramPitchNames& request)
                 -> YaUnitInfo::HasProgramPitchNames::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.unit_info->hasProgramPitchNames(
                     request.list_id, request.program_index);
             },
             [&](const YaUnitInfo::GetProgramPitchName& request)
                 -> YaUnitInfo::GetProgramPitchName::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 Steinberg::Vst::String128 name{0};
                 const tresult result =
@@ -1643,7 +1676,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaUnitInfo::GetSelectedUnit& request)
                 -> YaUnitInfo::GetSelectedUnit::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.unit_info->getSelectedUnit();
             },
@@ -1651,7 +1685,7 @@ void Vst3Bridge::run() {
                 -> YaUnitInfo::SelectUnit::Response {
                 return main_context_
                     .run_in_context([&]() -> tresult {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
 
                         return instance.interfaces.unit_info->selectUnit(
@@ -1661,7 +1695,8 @@ void Vst3Bridge::run() {
             },
             [&](const YaUnitInfo::GetUnitByBus& request)
                 -> YaUnitInfo::GetUnitByBus::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 Steinberg::Vst::UnitID unit_id;
                 const tresult result =
@@ -1674,7 +1709,8 @@ void Vst3Bridge::run() {
             },
             [&](YaUnitInfo::SetUnitProgramData& request)
                 -> YaUnitInfo::SetUnitProgramData::Response {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
 
                 return instance.interfaces.unit_info->setUnitProgramData(
                     request.list_or_unit_id, request.program_index,
@@ -1689,7 +1725,7 @@ void Vst3Bridge::run() {
                                 [&]()
                                     -> YaXmlRepresentationController::
                                         GetXmlRepresentationStreamResponse {
-                                            const auto& [instance, _] =
+                                            Vst3PluginInstance& instance =
                                                 get_instance(
                                                     request.instance_id);
 
@@ -1715,7 +1751,8 @@ void Vst3Bridge::run() {
             // implements `IPlugInEntryPoint2` provides its factory through its
             // main factory class.
             {
-                const auto& [instance, _] = get_instance(request.instance_id);
+                Vst3PluginInstance& instance =
+                    get_instance(request.instance_id);
                 if (instance.interfaces.plug_in_entry_point) {
                     const ARA::ARAFactory* factory =
                         instance.interfaces.plug_in_entry_point->getFactory();
@@ -1786,7 +1823,7 @@ void Vst3Bridge::run() {
             // message loop runs, like every other ARA call.
             const ARA::ARAPlugInExtensionInstance* ext =
                 ara_call([&]() -> const ARA::ARAPlugInExtensionInstance* {
-                        const auto& [instance, _] =
+                        Vst3PluginInstance& instance =
                             get_instance(request.instance_id);
                         if (instance.interfaces.plug_in_entry_point_2) {
                             return instance.interfaces.plug_in_entry_point_2
@@ -1824,7 +1861,8 @@ void Vst3Bridge::run() {
             }
 
             ara_call([&]() {
-                    auto [instance, _] = get_instance(request.instance_id);
+                    Vst3PluginInstance& instance =
+                        get_instance(request.instance_id);
                     instance.ara_extension_instance.store(
                         ext, std::memory_order_release);
                 });
@@ -3116,7 +3154,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::PluginExtension::PlaybackRendererAddRegion& r)
             -> YaAra::PluginExtension::PlaybackRendererAddRegion::Response {
-            const auto& [instance, _] = get_instance(r.instance_id);
+            Vst3PluginInstance& instance = get_instance(r.instance_id);
             if (const auto* ext = instance.ara_extension_instance.load(
                     std::memory_order_acquire)) {
                 if (ext->playbackRendererInterface &&
@@ -3134,7 +3172,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::PluginExtension::PlaybackRendererRemoveRegion& r)
             -> YaAra::PluginExtension::PlaybackRendererRemoveRegion::Response {
-            const auto& [instance, _] = get_instance(r.instance_id);
+            Vst3PluginInstance& instance = get_instance(r.instance_id);
             if (const auto* ext = instance.ara_extension_instance.load(
                     std::memory_order_acquire)) {
                 if (ext->playbackRendererInterface &&
@@ -3152,7 +3190,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::PluginExtension::EditorRendererAddRegion& r)
             -> YaAra::PluginExtension::EditorRendererAddRegion::Response {
-            const auto& [instance, _] = get_instance(r.instance_id);
+            Vst3PluginInstance& instance = get_instance(r.instance_id);
             if (const auto* ext = instance.ara_extension_instance.load(
                     std::memory_order_acquire)) {
                 if (ext->editorRendererInterface &&
@@ -3170,7 +3208,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::PluginExtension::EditorRendererRemoveRegion& r)
             -> YaAra::PluginExtension::EditorRendererRemoveRegion::Response {
-            const auto& [instance, _] = get_instance(r.instance_id);
+            Vst3PluginInstance& instance = get_instance(r.instance_id);
             if (const auto* ext = instance.ara_extension_instance.load(
                     std::memory_order_acquire)) {
                 if (ext->editorRendererInterface &&
@@ -3188,7 +3226,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::PluginExtension::EditorRendererAddRegionSequence& r)
             -> YaAra::PluginExtension::EditorRendererAddRegionSequence::Response {
-            const auto& [instance, _] = get_instance(r.instance_id);
+            Vst3PluginInstance& instance = get_instance(r.instance_id);
             if (const auto* ext = instance.ara_extension_instance.load(
                     std::memory_order_acquire)) {
                 if (ext->editorRendererInterface &&
@@ -3206,7 +3244,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::PluginExtension::EditorRendererRemoveRegionSequence& r)
             -> YaAra::PluginExtension::EditorRendererRemoveRegionSequence::Response {
-            const auto& [instance, _] = get_instance(r.instance_id);
+            Vst3PluginInstance& instance = get_instance(r.instance_id);
             if (const auto* ext = instance.ara_extension_instance.load(
                     std::memory_order_acquire)) {
                 if (ext->editorRendererInterface &&
@@ -3224,8 +3262,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::PluginExtension::EditorViewNotifySelection& r)
             -> YaAra::PluginExtension::EditorViewNotifySelection::Response {
-            auto [instance_ref, lock] = get_instance(r.instance_id);
-            auto& instance = instance_ref;
+            Vst3PluginInstance& instance = get_instance(r.instance_id);
             {
                 std::lock_guard sel_lock(instance.last_ara_selection_mutex);
                 instance.last_ara_selection = r;
@@ -3276,7 +3313,7 @@ void Vst3Bridge::run() {
         },
         [&](const YaAra::PluginExtension::EditorViewNotifyHideRegionSequences& r)
             -> YaAra::PluginExtension::EditorViewNotifyHideRegionSequences::Response {
-            const auto& [instance, _] = get_instance(r.instance_id);
+            Vst3PluginInstance& instance = get_instance(r.instance_id);
             if (const auto* ext = instance.ara_extension_instance.load(
                     std::memory_order_acquire)) {
                 if (ext->editorViewInterface &&
@@ -3325,7 +3362,7 @@ void Vst3Bridge::run() {
 
 bool Vst3Bridge::resize_editor(size_t instance_id,
                                const Steinberg::ViewRect& new_size) {
-    const auto& [instance, _] = get_instance(instance_id);
+    Vst3PluginInstance& instance = get_instance(instance_id);
 
     if (instance.editor) {
         instance.editor->resize(new_size.getWidth(), new_size.getHeight());
@@ -3337,7 +3374,7 @@ bool Vst3Bridge::resize_editor(size_t instance_id,
 
 void Vst3Bridge::notify_plugin_on_new_size(size_t instance_id,
                                            Steinberg::ViewRect& new_size) {
-    const auto& [instance, _] = get_instance(instance_id);
+    Vst3PluginInstance& instance = get_instance(instance_id);
 
     if (instance.plug_view_instance) {
         // Skip if the host already called onSize() with this size during
@@ -3356,7 +3393,7 @@ void Vst3Bridge::notify_plugin_on_new_size(size_t instance_id,
 }
 
 void Vst3Bridge::register_context_menu(Vst3ContextMenuProxyImpl& context_menu) {
-    const auto& [owner_instance, _] =
+    Vst3PluginInstance& owner_instance =
         get_instance(context_menu.owner_instance_id());
     std::lock_guard lock(owner_instance.registered_context_menus_mutex);
 
@@ -3367,7 +3404,7 @@ void Vst3Bridge::register_context_menu(Vst3ContextMenuProxyImpl& context_menu) {
 
 void Vst3Bridge::unregister_context_menu(
     Vst3ContextMenuProxyImpl& context_menu) {
-    const auto& [owner_instance, _] =
+    Vst3PluginInstance& owner_instance =
         get_instance(context_menu.owner_instance_id());
     std::lock_guard lock(owner_instance.registered_context_menus_mutex);
 
@@ -3383,17 +3420,15 @@ size_t Vst3Bridge::generate_instance_id() noexcept {
     return current_instance_id_.fetch_add(1);
 }
 
-std::pair<Vst3PluginInstance&, std::shared_lock<std::shared_mutex>>
-Vst3Bridge::get_instance(size_t instance_id) {
+Vst3PluginInstance& Vst3Bridge::get_instance(size_t instance_id) {
     std::shared_lock lock(object_instances_mutex_);
 
-    return std::pair<Vst3PluginInstance&, std::shared_lock<std::shared_mutex>>(
-        object_instances_.at(instance_id), std::move(lock));
+    return object_instances_.at(instance_id);
 }
 
 std::optional<AudioShmBuffer::Config> Vst3Bridge::setup_shared_audio_buffers(
     size_t instance_id) {
-    const auto& [instance, _] = get_instance(instance_id);
+    Vst3PluginInstance& instance = get_instance(instance_id);
 
     const Steinberg::IPtr<Steinberg::Vst::IComponent> component =
         instance.interfaces.component;
@@ -3610,8 +3645,7 @@ size_t Vst3Bridge::register_object_instance(
                         -> YaAudioProcessor::SetBusArrangements::Response {
                         return main_context_
                             .run_in_context([&]() -> tresult {
-                                const auto& [instance, _] =
-                                    get_instance(request.instance_id);
+                                Vst3PluginInstance& instance = *this_instance;
 
                                 // HACK: WA Production Imperfect VST3 somehow
                                 //       requires `inputs` to be a valid
@@ -3634,8 +3668,7 @@ size_t Vst3Bridge::register_object_instance(
                     },
                     [&](YaAudioProcessor::GetBusArrangement& request)
                         -> YaAudioProcessor::GetBusArrangement::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         Steinberg::Vst::SpeakerArrangement arr{};
                         const tresult result =
@@ -3648,25 +3681,22 @@ size_t Vst3Bridge::register_object_instance(
                     },
                     [&](const YaAudioProcessor::CanProcessSampleSize& request)
                         -> YaAudioProcessor::CanProcessSampleSize::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         return instance.interfaces.audio_processor
                             ->canProcessSampleSize(
                                 request.symbolic_sample_size);
                     },
-                    [&](const YaAudioProcessor::GetLatencySamples& request)
+                    [&](const YaAudioProcessor::GetLatencySamples&)
                         -> YaAudioProcessor::GetLatencySamples::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         return instance.interfaces.audio_processor
                             ->getLatencySamples();
                     },
                     [&](YaAudioProcessor::SetupProcessing& request)
                         -> YaAudioProcessor::SetupProcessing::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         // We'll set up the shared audio buffers on the Wine
                         // side after the plugin has finished doing their setup.
@@ -3684,8 +3714,7 @@ size_t Vst3Bridge::register_object_instance(
                     },
                     [&](const YaAudioProcessor::SetProcessing& request)
                         -> YaAudioProcessor::SetProcessing::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
                         // HACK: MeldaProduction plugins for some reason cannot
                         //       handle it if this function is called from the
                         //       audio thread while at the same time
@@ -3763,18 +3792,16 @@ size_t Vst3Bridge::register_object_instance(
                             .result = result,
                             .output_data = request.data.create_response()};
                     },
-                    [&](const YaAudioProcessor::GetTailSamples& request)
+                    [&](const YaAudioProcessor::GetTailSamples&)
                         -> YaAudioProcessor::GetTailSamples::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         return instance.interfaces.audio_processor
                             ->getTailSamples();
                     },
-                    [&](const YaComponent::GetControllerClassId& request)
+                    [&](const YaComponent::GetControllerClassId&)
                         -> YaComponent::GetControllerClassId::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         Steinberg::TUID cid{0};
                         const tresult result =
@@ -3788,8 +3815,7 @@ size_t Vst3Bridge::register_object_instance(
                         -> YaComponent::SetIoMode::Response {
                         return main_context_
                             .run_in_context([&]() -> tresult {
-                                const auto& [instance, _] =
-                                    get_instance(request.instance_id);
+                                Vst3PluginInstance& instance = *this_instance;
 
                                 return instance.interfaces.component->setIoMode(
                                     request.mode);
@@ -3798,16 +3824,14 @@ size_t Vst3Bridge::register_object_instance(
                     },
                     [&](const YaComponent::GetBusCount& request)
                         -> YaComponent::GetBusCount::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         return instance.interfaces.component->getBusCount(
                             request.type, request.dir);
                     },
                     [&](YaComponent::GetBusInfo& request)
                         -> YaComponent::GetBusInfo::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         Steinberg::Vst::BusInfo bus{};
                         const tresult result =
@@ -3819,8 +3843,7 @@ size_t Vst3Bridge::register_object_instance(
                     },
                     [&](YaComponent::GetRoutingInfo& request)
                         -> YaComponent::GetRoutingInfo::Response {
-                        const auto& [instance, _] =
-                            get_instance(request.instance_id);
+                        Vst3PluginInstance& instance = *this_instance;
 
                         Steinberg::Vst::RoutingInfo out_info{};
                         const tresult result =
@@ -3834,8 +3857,7 @@ size_t Vst3Bridge::register_object_instance(
                         -> YaComponent::ActivateBus::Response {
                         return main_context_
                             .run_in_context([&]() -> tresult {
-                                const auto& [instance, _] =
-                                    get_instance(request.instance_id);
+                                Vst3PluginInstance& instance = *this_instance;
 
                                 return instance.interfaces.component
                                     ->activateBus(request.type, request.dir,
@@ -3855,8 +3877,7 @@ size_t Vst3Bridge::register_object_instance(
                         //       calls.
                         return do_mutual_recursion_on_gui_thread(
                             [&]() -> YaComponent::SetActive::Response {
-                                const auto& [instance, _] =
-                                    get_instance(request.instance_id);
+                                Vst3PluginInstance& instance = *this_instance;
 
                                 const tresult result =
                                     instance.interfaces.component->setActive(
@@ -3879,13 +3900,12 @@ size_t Vst3Bridge::register_object_instance(
                             });
                     },
                     [&](const YaPrefetchableSupport::GetPrefetchableSupport&
-                            request)
+                            /* request */)
                         -> YaPrefetchableSupport::GetPrefetchableSupport::
                             Response {
                                 Steinberg::Vst::PrefetchableSupport
                                     prefetchable;
-                                const auto& [instance, _] =
-                                    get_instance(request.instance_id);
+                                Vst3PluginInstance& instance = *this_instance;
 
                                 const tresult result =
                                     instance.interfaces.prefetchable_support
@@ -3911,7 +3931,7 @@ size_t Vst3Bridge::register_object_instance(
 void Vst3Bridge::unregister_object_instance(size_t instance_id) {
     // Tear the dedicated audio processing socket down again if we
     // created one during `Vst3PluginProxy::Construct`
-    if (const auto& [instance, _] = get_instance(instance_id);
+    if (Vst3PluginInstance& instance = get_instance(instance_id);
         instance.interfaces.audio_processor || instance.interfaces.component) {
         sockets_.remove_audio_processor(instance_id);
     }
@@ -4010,14 +4030,22 @@ const ARA::ARAFactory* Vst3Bridge::find_ara_factory(
     // ARA 1 plugins have no main factory class. Their factory comes from a
     // plugin instance, and since a plugin has the same factory struct in every
     // instance, any of them will do.
-    std::shared_lock lock(object_instances_mutex_);
-    for (const auto& [instance_id, instance] : object_instances_) {
-        if (instance.interfaces.plug_in_entry_point) {
-            const ARA::ARAFactory* factory =
-                instance.interfaces.plug_in_entry_point->getFactory();
-            if (factory && factory_id == factory->factoryID) {
-                return factory;
+    // The entry points are collected first so the plugin is not called with
+    // the instance map locked, see `get_instance()`.
+    std::vector<Steinberg::IPtr<ARA::IPlugInEntryPoint>> entry_points;
+    {
+        std::shared_lock lock(object_instances_mutex_);
+        for (const auto& [instance_id, instance] : object_instances_) {
+            if (instance.interfaces.plug_in_entry_point) {
+                entry_points.emplace_back(
+                    instance.interfaces.plug_in_entry_point.get());
             }
+        }
+    }
+    for (const auto& entry_point : entry_points) {
+        const ARA::ARAFactory* factory = entry_point->getFactory();
+        if (factory && factory_id == factory->factoryID) {
+            return factory;
         }
     }
 

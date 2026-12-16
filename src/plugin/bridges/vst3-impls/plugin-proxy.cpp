@@ -630,8 +630,12 @@ tresult PLUGIN_API Vst3PluginProxyImpl::connect(IConnectionPoint* other) {
         }
     }
 
-    // If we cannot bypass the proxy, we'll just proxy the host's proxy
-    connection_point_proxy_ = other;
+    // If we cannot bypass the proxy, we'll just proxy the host's proxy. The
+    // callback handler copies this pointer under the same mutex.
+    {
+        std::lock_guard lock(host_objects_mutex_);
+        connection_point_proxy_ = other;
+    }
 
     return bridge_.send_gui_thread_message(YaConnectionPoint::Connect{
         .instance_id = instance_id(),
@@ -651,7 +655,10 @@ Vst3PluginProxyImpl::disconnect(IConnectionPoint* /*other*/) {
         const tresult result = bridge_.send_gui_thread_message(
             YaConnectionPoint::Disconnect{.instance_id = instance_id(),
                                           .other_instance_id = std::nullopt});
-        connection_point_proxy_.reset();
+        {
+            std::lock_guard lock(host_objects_mutex_);
+            connection_point_proxy_.reset();
+        }
 
         return result;
     }
@@ -1521,25 +1528,35 @@ void Vst3PluginProxyImpl::maybe_query_parameter_info() {
     // We'll assume that the plugin has at least one parameter. If it does not
     // have any parameters then everything will work as expected, except that
     // the parameter count is not cached.
-    size_t cache_generation;
-    {
-        std::lock_guard lock(function_result_cache_mutex_);
-        if (!function_result_cache_.parameter_info.empty()) {
-            return;
-        }
-
-        cache_generation = function_result_cache_generation_;
-    }
-
+    //
     // The mutex is not held while we wait for the Wine plugin host. The plugin
     // may ask the host to restart the component while it answers this, and
-    // handling that clears this same cache from another thread.
-    GetParameterInfosResponse response = bridge_.send_message(
-        YaEditController::GetParameterInfos{.instance_id = instance_id()});
+    // handling that clears this same cache from another thread. An answer that
+    // overlapped such a restart may predate it, so it is fetched again. If the
+    // plugin keeps restarting, the last answer is used anyway: the caller needs
+    // a parameter list, and the restart has already been passed on to the
+    // host, which will ask again.
+    constexpr int max_attempts = 3;
+    for (int attempt = 1; attempt <= max_attempts; attempt++) {
+        size_t cache_generation;
+        {
+            std::lock_guard lock(function_result_cache_mutex_);
+            if (!function_result_cache_.parameter_info.empty()) {
+                return;
+            }
 
-    std::lock_guard lock(function_result_cache_mutex_);
-    if (function_result_cache_generation_ == cache_generation) {
-        function_result_cache_.parameter_info = std::move(response.infos);
+            cache_generation = function_result_cache_generation_;
+        }
+
+        GetParameterInfosResponse response = bridge_.send_message(
+            YaEditController::GetParameterInfos{.instance_id = instance_id()});
+
+        std::lock_guard lock(function_result_cache_mutex_);
+        if (function_result_cache_generation_ == cache_generation ||
+            attempt == max_attempts) {
+            function_result_cache_.parameter_info = std::move(response.infos);
+            return;
+        }
     }
 }
 

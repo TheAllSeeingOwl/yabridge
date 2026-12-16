@@ -239,16 +239,26 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const YaComponentHandler3::CreateContextMenu& request)
                     -> YaComponentHandler3::CreateContextMenu::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
-
                     // XXX: As mentioned elsewhere, since VST3 only supports a
                     //      single plug view type at the moment we'll just
                     //      assume that this function is called from the last
                     //      (and only) `IPlugView*` instance returned by the
                     //      plugin.
-                    Vst3PlugViewProxyImpl* plug_view =
-                        proxy_object.last_created_plug_view_;
+                    // The host is called without the proxy map locked, see
+                    // `host_object()`. The plugin asks for a menu from its
+                    // editor, so the view outlives this call.
+                    Vst3PlugViewProxyImpl* plug_view = nullptr;
+                    Steinberg::IPtr<Steinberg::Vst::IComponentHandler3>
+                        component_handler_3;
+                    {
+                        const auto& [proxy_object, _] =
+                            get_proxy(request.owner_instance_id);
+                        std::lock_guard view_lock(
+                            proxy_object.plug_view_mutex_);
+                        plug_view = proxy_object.last_created_plug_view_;
+                        component_handler_3 = proxy_object.copy_host_object(
+                            proxy_object.component_handler_3_);
+                    }
                     if (!plug_view) {
                         return YaComponentHandler3::CreateContextMenuResponse{
                             .context_menu_args = std::nullopt};
@@ -256,15 +266,15 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
 
                     Steinberg::IPtr<Steinberg::Vst::IContextMenu> context_menu =
                         Steinberg::owned(
-                            required_host_object(
-                                proxy_object.copy_host_object(
-                                    proxy_object.component_handler_3_))
+                            required_host_object(component_handler_3)
                                 .createContextMenu(plug_view,
                                                     request.param_id
                                                         ? &*request.param_id
                                                         : nullptr));
 
                     if (context_menu) {
+                        const auto& [proxy_object, _] =
+                            get_proxy(request.owner_instance_id);
                         const size_t context_menu_id =
                             proxy_object.register_context_menu(context_menu);
 
@@ -294,42 +304,53 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                                      },
                 [&](YaContextMenu::AddItem& request)
                     -> YaContextMenu::AddItem::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    // The menu and the target are looked up with the map
+                    // locked and used without it, see `CreateContextMenu`
+                    Steinberg::IPtr<Steinberg::Vst::IContextMenu> menu;
+                    Steinberg::IPtr<YaContextMenuTarget> target;
+                    {
+                        const auto& [proxy_object, _] =
+                            get_proxy(request.owner_instance_id);
+                        std::lock_guard menus_lock(
+                            proxy_object.context_menus_mutex_);
+                        Vst3PluginProxyImpl::ContextMenu& context_menu =
+                            proxy_object.context_menus_.at(
+                                request.context_menu_id);
 
-                    Vst3PluginProxyImpl::ContextMenu& context_menu =
-                        proxy_object.context_menus_.at(request.context_menu_id);
-
-                    if (request.target) {
-                        context_menu.plugin_targets[request.item.tag] =
-                            Steinberg::owned(new YaContextMenuTargetImpl(
-                                *this, std::move(*request.target)));
-
-                        return context_menu.menu->addItem(
-                            request.item,
-                            context_menu.plugin_targets[request.item.tag]);
-                    } else {
-                        return context_menu.menu->addItem(request.item,
-                                                          nullptr);
+                        menu = context_menu.menu;
+                        if (request.target) {
+                            target =
+                                Steinberg::owned(new YaContextMenuTargetImpl(
+                                    *this, std::move(*request.target)));
+                            context_menu.plugin_targets[request.item.tag] =
+                                target;
+                        }
                     }
+
+                    return menu->addItem(request.item, target);
                 },
                 [&](const YaContextMenu::RemoveItem& request)
                     -> YaContextMenu::RemoveItem::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    Steinberg::IPtr<Steinberg::Vst::IContextMenu> menu;
+                    Steinberg::IPtr<YaContextMenuTarget> target;
+                    {
+                        const auto& [proxy_object, _] =
+                            get_proxy(request.owner_instance_id);
+                        std::lock_guard menus_lock(
+                            proxy_object.context_menus_mutex_);
+                        Vst3PluginProxyImpl::ContextMenu& context_menu =
+                            proxy_object.context_menus_.at(
+                                request.context_menu_id);
 
-                    Vst3PluginProxyImpl::ContextMenu& context_menu =
-                        proxy_object.context_menus_.at(request.context_menu_id);
-
-                    if (const auto it =
-                            context_menu.plugin_targets.find(request.item.tag);
-                        it != context_menu.plugin_targets.end()) {
-                        return context_menu.menu->removeItem(request.item,
-                                                             it->second);
-                    } else {
-                        return context_menu.menu->removeItem(request.item,
-                                                             nullptr);
+                        menu = context_menu.menu;
+                        if (const auto it = context_menu.plugin_targets.find(
+                                request.item.tag);
+                            it != context_menu.plugin_targets.end()) {
+                            target = it->second;
+                        }
                     }
+
+                    return menu->removeItem(request.item, target);
                 },
                 [&](const YaContextMenu::Popup& request)
                     -> YaContextMenu::Popup::Response {
@@ -378,16 +399,20 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](YaContextMenuTarget::ExecuteMenuItem& request)
                     -> YaContextMenuTarget::ExecuteMenuItem::Response {
-                    const auto& [proxy, _] =
-                        get_proxy(request.owner_instance_id);
-
                     // This is of course only used for calling host defined
                     // targets from the plugin, this will never be called when
                     // the plugin calls their own targets for whatever reason
+                    Steinberg::IPtr<Steinberg::Vst::IContextMenu> menu;
+                    {
+                        const auto& [proxy, _] =
+                            get_proxy(request.owner_instance_id);
+                        std::lock_guard menus_lock(proxy.context_menus_mutex_);
+                        menu = proxy.context_menus_.at(request.context_menu_id)
+                                   .menu;
+                    }
+
                     Steinberg::Vst::IContextMenuItem item;
                     Steinberg::Vst::IContextMenuTarget* target = nullptr;
-                    Steinberg::IPtr<Steinberg::Vst::IContextMenu> menu =
-                        proxy.context_menus_.at(request.context_menu_id).menu;
                     if (menu->getItem(request.item_id, item, &target) ==
                             Steinberg::kResultOk &&
                         target) {
@@ -402,11 +427,12 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](YaConnectionPoint::Notify& request)
                     -> YaConnectionPoint::Notify::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.instance_id);
+                    const auto connection_point_proxy = host_object(
+                        request.instance_id,
+                        &Vst3PluginProxyImpl::connection_point_proxy_);
 
-                    return proxy_object.connection_point_proxy_->notify(
-                        &request.message_ptr);
+                    return required_host_object(connection_point_proxy)
+                        .notify(&request.message_ptr);
                 },
                 [&](const YaHostApplication::GetName& request)
                     -> YaHostApplication::GetName::Response {
@@ -432,11 +458,12 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                         // plugin-specific host contexts, so we need to call the
                         // function on correct context
                         if (request.owner_instance_id) {
-                            const auto& [proxy_object, _] =
-                                get_proxy(*request.owner_instance_id);
+                            const auto host_application = host_object(
+                                *request.owner_instance_id,
+                                &Vst3PluginProxyImpl::host_application_);
 
-                            result =
-                                proxy_object.host_application_->getName(name);
+                            result = required_host_object(host_application)
+                                         .getName(name);
                         } else {
                             result =
                                 plugin_factory_->host_application_->getName(
@@ -501,11 +528,14 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                             //       we don't yet or can't implement, like the
                             //       ARA interfaces.
                             if (request.owner_instance_id) {
-                                const auto& [proxy_object, _] =
-                                    get_proxy(*request.owner_instance_id);
+                                const auto plug_interface_support = host_object(
+                                    *request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::
+                                        plug_interface_support_);
 
-                                return proxy_object.plug_interface_support_
-                                    ->isPlugInterfaceSupported(
+                                return required_host_object(
+                                           plug_interface_support)
+                                    .isPlugInterfaceSupported(
                                         request.iid.get_native_uid().data());
                             } else {
                                 return plugin_factory_->plug_interface_support_

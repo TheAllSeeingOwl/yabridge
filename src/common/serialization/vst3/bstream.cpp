@@ -18,6 +18,7 @@
 
 #include <cassert>
 #include <stdexcept>
+#include <utility>
 
 YaBStream::YaBStream() noexcept {FUNKNOWN_CTOR}
 
@@ -92,6 +93,44 @@ YaBStream::YaBStream(Steinberg::IBStream* stream) {
             attributes_.emplace();
         }
     }
+}
+
+YaBStream::YaBStream(YaBStream&& other) noexcept
+    : supports_stream_attributes_(other.supports_stream_attributes_),
+      file_name_(std::move(other.file_name_)),
+      attributes_(std::move(other.attributes_)),
+      buffer_(std::move(other.buffer_)),
+      seek_position_(std::exchange(other.seek_position_, 0)) {
+    FUNKNOWN_CTOR
+}
+
+YaBStream& YaBStream::operator=(YaBStream&& other) noexcept {
+    supports_stream_attributes_ = other.supports_stream_attributes_;
+    file_name_ = std::move(other.file_name_);
+    attributes_ = std::move(other.attributes_);
+    buffer_ = std::move(other.buffer_);
+    seek_position_ = std::exchange(other.seek_position_, 0);
+
+    return *this;
+}
+
+YaBStream::YaBStream(const YaBStream& other)
+    : supports_stream_attributes_(other.supports_stream_attributes_),
+      file_name_(other.file_name_),
+      attributes_(other.attributes_),
+      buffer_(other.buffer_),
+      seek_position_(other.seek_position_) {
+    FUNKNOWN_CTOR
+}
+
+YaBStream& YaBStream::operator=(const YaBStream& other) {
+    supports_stream_attributes_ = other.supports_stream_attributes_;
+    file_name_ = other.file_name_;
+    attributes_ = other.attributes_;
+    buffer_ = other.buffer_;
+    seek_position_ = other.seek_position_;
+
+    return *this;
 }
 
 YaBStream::~YaBStream() noexcept {FUNKNOWN_DTOR}

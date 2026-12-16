@@ -23,7 +23,10 @@ YaPhysicalUIMapList::YaPhysicalUIMapList() noexcept {}
 
 YaPhysicalUIMapList::YaPhysicalUIMapList(
     const Steinberg::Vst::PhysicalUIMapList& list) noexcept
-    : maps_(list.map, list.map + list.count) {}
+    : maps_(list.map,
+            list.map + (list.map ? std::min(static_cast<size_t>(list.count),
+                                            max_num_maps)
+                                 : 0)) {}
 
 Steinberg::Vst::PhysicalUIMapList YaPhysicalUIMapList::get() noexcept {
     return Steinberg::Vst::PhysicalUIMapList{

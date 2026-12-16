@@ -130,6 +130,20 @@ template <typename T>
 struct is_safe_default_response : std::true_type {};
 
 /**
+ * Whether a request variant is serialized as a plain
+ * `bitsery::ext::InPlaceVariant{}`, without overloads for particular
+ * alternatives. A request of such a variant is sent as the alternative's index
+ * followed by the object, which is what the variant serializes to, without
+ * first copying the object into a variant. That copy included any plugin state
+ * or other data the request carried.
+ *
+ * This is specialized for the request variants in the VST3 and CLAP
+ * serialization headers.
+ */
+template <typename Request>
+struct is_plain_request_variant : std::false_type {};
+
+/**
  * Empty struct for when we have send a response to some operation without any
  * result values.
  */

@@ -319,13 +319,17 @@ class ClapBridge : public HostBridge {
     }
 
     /**
-     * Fetch the plugin instance along with a lock valid for the instance's
-     * lifetime. This is mostly just to save some boilerplate everywhere. Use
-     * C++17's structured binding as syntactic sugar to not have to deal with
-     * the lock handle.
+     * Look up a plugin instance. The lock is only held for the lookup itself.
+     * The elements of an `std::unordered_map` keep their address when other
+     * elements are inserted or erased, so the reference stays valid until this
+     * instance itself is erased, and the host does not destroy a plugin while
+     * it is still calling it.
+     *
+     * Holding the lock for longer used to deadlock: a call that held it while
+     * waiting for the GUI thread could never finish while the GUI thread waited
+     * for exclusive access to erase another instance.
      */
-    std::pair<ClapPluginInstance&, std::shared_lock<std::shared_mutex>>
-    get_instance(size_t instance_id);
+    ClapPluginInstance& get_instance(size_t instance_id);
 
     /**
      * A logger instance we'll use to log about failed
@@ -429,17 +433,11 @@ class ClapBridge : public HostBridge {
      */
     std::unordered_map<size_t, ClapPluginInstance> object_instances_;
     /**
-     * In theory all object handling is safe iff the host also doesn't do
-     * anything weird even without locks. The only time a data race can occur is
-     * when the host removes or inserts a plugin while also interacting with
-     * other plugins on different threads. Since the lock should never be
-     * contested, we should also not get a measurable performance penalty from
-     * making double sure nothing can go wrong.
-     *
-     * TODO: At some point replace this with a multiple reader single writer
-     *       lock based by a spinlock. Because this lock is rarely contested
-     *       `get_instance()` never yields to the scheduler during audio
-     *       processing, but it's still something we should avoid at all costs.
+     * Guards the structure of `object_instances_`: inserting and erasing take
+     * it exclusively, lookups and iteration take it shared. It is never held
+     * across a call into the plugin, see `get_instance()`. The audio threads
+     * don't take it at all, since each of them keeps a pointer to its own
+     * instance, which outlives the thread.
      */
     std::shared_mutex object_instances_mutex_;
 

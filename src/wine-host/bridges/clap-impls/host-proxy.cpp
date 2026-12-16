@@ -172,7 +172,7 @@ static void send_host_request_async(
     bridge.main_context_.schedule_task([&bridge, instance_id, pending]() {
         try {
             {
-                const auto& [instance, _] = bridge.get_instance(instance_id);
+                ClapPluginInstance& instance = bridge.get_instance(instance_id);
                 (instance.host_proxy.get()->*pending).store(false);
             }
 
@@ -229,7 +229,7 @@ clap_host_proxy::host_request_callback(const struct clap_host* host) {
                                                                   true)) {
         self->bridge_.main_context_.schedule_task([self]() {
             try {
-                const auto& [instance, _] =
+                ClapPluginInstance& instance =
                     self->bridge_.get_instance(self->owner_instance_id());
                 self->has_pending_host_callbacks_.store(false);
 
@@ -523,7 +523,7 @@ clap_host_proxy::ext_timer_support_register_timer(const clap_host_t* host,
 
     // In case the plugin somehow does not implement the plugin side of the
     // interface then we should just not register the timer at all
-    const auto& [instance, _] =
+    ClapPluginInstance& instance =
         self->bridge_.get_instance(self->owner_instance_id());
     if (!instance.extensions.timer_support) {
         if (log_response) {
@@ -631,7 +631,8 @@ void clap_host_proxy::async_schedule_timer_support_timer(clap_id timer_id) {
             return;
         }
 
-        const auto& [instance, _] = bridge_.get_instance(owner_instance_id());
+        ClapPluginInstance& instance =
+            bridge_.get_instance(owner_instance_id());
         instance.extensions.timer_support->on_timer(instance.plugin.get(),
                                                     timer_id);
 

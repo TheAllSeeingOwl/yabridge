@@ -120,6 +120,36 @@ ASIO_NODISCARD inline mutable_buffer buffer(
 }  // namespace asio
 
 /**
+ * Serializes to the same bytes as a `Variant` holding a copy of `object`, for a
+ * variant serialized with a plain `bitsery::ext::InPlaceVariant{}`: the
+ * alternative's index, then the object. See `is_plain_request_variant`.
+ */
+template <typename Variant, typename T>
+struct VariantAlternativeRef;
+
+template <typename T, typename... Ts>
+struct VariantAlternativeRef<std::variant<Ts...>, T> {
+    static constexpr size_t index = []() {
+        constexpr bool matches[] = {std::is_same_v<T, Ts>...};
+        for (size_t i = 0; i < sizeof...(Ts); i++) {
+            if (matches[i]) {
+                return i;
+            }
+        }
+        return sizeof...(Ts);
+    }();
+    static_assert(index < sizeof...(Ts), "T is not an alternative of Variant");
+
+    const T& object;
+
+    template <typename S>
+    void serialize(S& s) {
+        bitsery::details::writeSize(s.adapter(), index);
+        s.object(const_cast<T&>(object));
+    }
+};
+
+/**
  * Serialize an object using bitsery and write it to a socket. This will write
  * both the size of the serialized object and the object itself over the socket.
  *
@@ -1306,7 +1336,12 @@ class TypedMessageHandler
         // will either use a long-living primary socket, or if that's currently
         // in use it will spawn a new socket for us.
         this->send([&](auto& socket) {
-            write_object(socket, Request(object), buffer);
+            if constexpr (is_plain_request_variant<Request>::value) {
+                write_object(socket, VariantAlternativeRef<Request, T>{object},
+                             buffer);
+            } else {
+                write_object(socket, Request(object), buffer);
+            }
             read_object<TResponse>(socket, response_object, buffer);
         });
 
