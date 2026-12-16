@@ -22,6 +22,8 @@
 
 #include "pluginterfaces/vst/ivstchannelcontextinfo.h"
 
+#include "../../utils.h"
+
 /**
  * Keys for channel context attributes passed in
  * `IInfoListener::setChannelContextInfos` that contain a string value.
@@ -75,6 +77,15 @@ static const char* stream_meta_data_string_keys[] = {
     Steinberg::Vst::PresetAttributes::kStateType,
     Steinberg::Vst::PresetAttributes::kName,
     Steinberg::Vst::PresetAttributes::kFileName};
+
+/**
+ * The key an attribute is stored under. IDs longer than what can be sent are
+ * cut, the same way for storing and for looking up, and a null ID is an empty
+ * key.
+ */
+static std::string attribute_key(Steinberg::Vst::IAttributeList::AttrID id) {
+    return bounded_string(id, YaAttributeList::max_key_length);
+}
 
 YaAttributeList::YaAttributeList() noexcept {FUNKNOWN_CTOR}
 
@@ -136,6 +147,8 @@ YaAttributeList YaAttributeList::read_channel_context(
         vst_string[0] = 0;
         if (context->getString(key, vst_string, sizeof(vst_string)) ==
             Steinberg::kResultOk) {
+            // The host may fill the whole buffer without a terminator
+            vst_string[std::extent_v<Steinberg::Vst::String128> - 1] = 0;
             attributes.setString(key, vst_string);
         }
     }
@@ -169,6 +182,7 @@ YaAttributeList YaAttributeList::read_stream_attributes(
         vst_string[0] = 0;
         if (stream_attributes->getString(key, vst_string, sizeof(vst_string)) ==
             Steinberg::kResultOk) {
+            vst_string[std::extent_v<Steinberg::Vst::String128> - 1] = 0;
             attributes.setString(key, vst_string);
         }
     }
@@ -177,12 +191,13 @@ YaAttributeList YaAttributeList::read_stream_attributes(
 }
 
 tresult PLUGIN_API YaAttributeList::setInt(AttrID id, int64 value) {
-    attrs_int_[id] = value;
+    attrs_int_[attribute_key(id)] = value;
     return Steinberg::kResultOk;
 }
 
 tresult PLUGIN_API YaAttributeList::getInt(AttrID id, int64& value) {
-    if (const auto it = attrs_int_.find(id); it != attrs_int_.end()) {
+    if (const auto it = attrs_int_.find(attribute_key(id));
+        it != attrs_int_.end()) {
         value = it->second;
         return Steinberg::kResultOk;
     } else {
@@ -191,12 +206,13 @@ tresult PLUGIN_API YaAttributeList::getInt(AttrID id, int64& value) {
 }
 
 tresult PLUGIN_API YaAttributeList::setFloat(AttrID id, double value) {
-    attrs_float_[id] = value;
+    attrs_float_[attribute_key(id)] = value;
     return Steinberg::kResultOk;
 }
 
 tresult PLUGIN_API YaAttributeList::getFloat(AttrID id, double& value) {
-    if (const auto it = attrs_float_.find(id); it != attrs_float_.end()) {
+    if (const auto it = attrs_float_.find(attribute_key(id));
+        it != attrs_float_.end()) {
         value = it->second;
         return Steinberg::kResultOk;
     } else {
@@ -210,7 +226,7 @@ YaAttributeList::setString(AttrID id, const Steinberg::Vst::TChar* string) {
         return Steinberg::kInvalidArgument;
     }
 
-    attrs_string_[id] = tchar_pointer_to_u16string(string);
+    attrs_string_[attribute_key(id)] = tchar_pointer_to_u16string(string);
     return Steinberg::kResultOk;
 }
 
@@ -227,7 +243,8 @@ tresult PLUGIN_API YaAttributeList::getString(AttrID id,
         return Steinberg::kInvalidArgument;
     }
 
-    if (const auto it = attrs_string_.find(id); it != attrs_string_.end()) {
+    if (const auto it = attrs_string_.find(attribute_key(id));
+        it != attrs_string_.end()) {
         // We may only copy `sizeInBytes / 2` UTF-16 characters to `string`,
         // We'll also have to make sure it's null terminated, so we'll reserve
         // another byte for that.
@@ -250,15 +267,21 @@ tresult PLUGIN_API YaAttributeList::setBinary(AttrID id,
     if (!data) {
         return Steinberg::kInvalidArgument;
     }
+    // This could not be sent
+    if (sizeInBytes > max_blob_size) {
+        return Steinberg::kResultFalse;
+    }
 
     const uint8_t* data_bytes = static_cast<const uint8_t*>(data);
-    attrs_binary_[id].assign(data_bytes, data_bytes + sizeInBytes);
+    attrs_binary_[attribute_key(id)].assign(data_bytes,
+                                            data_bytes + sizeInBytes);
     return Steinberg::kResultOk;
 }
 tresult PLUGIN_API YaAttributeList::getBinary(AttrID id,
                                               const void*& data,
                                               uint32& sizeInBytes) {
-    if (const auto it = attrs_binary_.find(id); it != attrs_binary_.end()) {
+    if (const auto it = attrs_binary_.find(attribute_key(id));
+        it != attrs_binary_.end()) {
         data = it->second.data();
         sizeInBytes = it->second.size();
         return Steinberg::kResultOk;

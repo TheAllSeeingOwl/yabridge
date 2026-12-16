@@ -206,6 +206,21 @@ Vst3PlugViewProxyImpl::Vst3PlugViewProxyImpl(
     : Vst3PlugViewProxy(std::move(args)), bridge_(bridge) {}
 
 Vst3PlugViewProxyImpl::~Vst3PlugViewProxyImpl() noexcept {
+    // Callbacks from the plugin find this view through the plugin proxy. That
+    // pointer is cleared first, under the mutex the callbacks hold while they
+    // queue a task for this view, so none of them can still pick it up while
+    // it is being destroyed. Tasks they already queued run during the wait
+    // below or are dropped with `run_loop_tasks_`.
+    try {
+        const auto& [proxy_object, _] = bridge_.get_proxy(owner_instance_id());
+        std::lock_guard view_lock(proxy_object.plug_view_mutex_);
+        Vst3PlugViewProxyImpl* expected = this;
+        proxy_object.last_created_plug_view_.compare_exchange_strong(expected,
+                                                                     nullptr);
+    } catch (const std::out_of_range&) {
+        // The plugin proxy has already been destroyed
+    }
+
     // Also drop the plug view smart pointer on the Wine side when this gets
     // dropped
     // NOTE: The same hazard as ~Vst3PluginProxyImpl, and the same reasoning:
@@ -223,16 +238,6 @@ Vst3PlugViewProxyImpl::~Vst3PlugViewProxyImpl() noexcept {
                                         .plug_view_id = plug_view_id()});
     } catch (const std::exception&) {
         // The Wine host is gone; the view it owned went with it.
-    }
-
-    // The plugin proxy may still try to use this view for callbacks
-    try {
-        const auto& [proxy_object, _] = bridge_.get_proxy(owner_instance_id());
-        Vst3PlugViewProxyImpl* expected = this;
-        proxy_object.last_created_plug_view_.compare_exchange_strong(expected,
-                                                                     nullptr);
-    } catch (const std::out_of_range&) {
-        // The plugin proxy has already been destroyed
     }
 }
 

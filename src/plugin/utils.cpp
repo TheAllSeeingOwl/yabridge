@@ -18,6 +18,8 @@
 
 #include <pwd.h>
 #include <unistd.h>
+#include <map>
+#include <mutex>
 #include <sstream>
 
 // Generated inside of the build directory
@@ -118,11 +120,40 @@ std::string PluginInfo::wine_version() const {
         wine_path = wineloader_path;
     }
 
+    // Running Wine to ask for its version takes 50-70 ms when Wine sits
+    // behind a wrapper script, and this runs for every plugin instance while
+    // the host loads it. The answer is remembered for the rest of the process,
+    // per Wine binary and prefix. Errors are not remembered.
+    static std::mutex cache_mutex;
+    static std::map<std::pair<std::string, std::string>, std::string> cache;
+    const std::pair<std::string, std::string> cache_key(
+        wine_path, normalize_wine_prefix().string());
+    {
+        std::lock_guard lock(cache_mutex);
+        if (const auto it = cache.find(cache_key); it != cache.end()) {
+            return it->second;
+        }
+    }
+
     Process process(wine_path);
     process.arg("--version");
     process.environment(create_host_env());
 
     const auto result = process.spawn_get_stdout_line();
+    if (const auto* version_string = std::get_if<std::string>(&result)) {
+        std::string version = *version_string;
+        // Strip the `wine-` prefix from the output, could potentially be
+        // absent in custom Wine builds
+        constexpr std::string_view version_prefix("wine-");
+        if (version.starts_with(version_prefix)) {
+            version = version.substr(version_prefix.size());
+        }
+
+        std::lock_guard lock(cache_mutex);
+        cache.emplace(cache_key, version);
+        return version;
+    }
+
     return std::visit(
         overload{
             [](std::string version_string) -> std::string {

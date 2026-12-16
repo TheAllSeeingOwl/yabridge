@@ -89,10 +89,12 @@ std::vector<fs::path> get_augmented_search_path() {
     }
 
     // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    // A process started without `PATH` should still find yabridge in the data
+    // directory below instead of aborting the host
     const char* path_env = getenv("PATH");
-    assert(path_env);
 
-    std::vector<fs::path> search_path = split_path(path_env);
+    std::vector<fs::path> search_path =
+        path_env ? split_path(path_env) : std::vector<fs::path>{};
 
     // NOLINTNEXTLINE(concurrency-mt-unsafe)
     if (const char* xdg_data_home = getenv("XDG_DATA_HOME")) {
@@ -146,9 +148,9 @@ std::optional<ghc::filesystem::path> search_in_path(
 ProcessEnvironment::ProcessEnvironment(char** initial_env) {
     // We'll need to read all strings from `initial_env`. They _should_ all be
     // zero-terminated strings, with a null pointer to indicate the end of the
-    // array.
-    assert(initial_env);
-    while (*initial_env) {
+    // array. `environ` is null after a `clearenv()`, which is an empty
+    // environment.
+    while (initial_env && *initial_env) {
         variables_.push_back(*initial_env);
         initial_env++;
     }

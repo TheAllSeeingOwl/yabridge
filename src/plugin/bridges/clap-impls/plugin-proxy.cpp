@@ -172,6 +172,7 @@ clap_plugin_proxy::clap_plugin_proxy(ClapPluginBridge& bridge,
 void clap_plugin_proxy::clear_param_info_cache() {
     std::lock_guard lock(param_info_cache_mutex_);
     param_info_cache_.clear();
+    param_info_cache_valid_ = false;
 }
 
 bool CLAP_ABI clap_plugin_proxy::plugin_init(const struct clap_plugin* plugin) {
@@ -290,6 +291,15 @@ clap_plugin_proxy::plugin_process(const struct clap_plugin* plugin,
                                   const clap_process_t* process) {
     assert(plugin && plugin->plugin_data && process);
     auto self = static_cast<clap_plugin_proxy*>(plugin->plugin_data);
+
+    // A host that leaves out the event lists or the port arrays gets an error
+    // for this block. These used to be assertions, which took the host down.
+    if (!process->in_events || !process->out_events ||
+        (process->audio_inputs_count > 0 && !process->audio_inputs) ||
+        (process->audio_outputs_count > 0 && !process->audio_outputs))
+        [[unlikely]] {
+        return CLAP_PROCESS_ERROR;
+    }
 
     // Without the Wine plugin host there's nothing left to process. This has to
     // come first, since `activate()` may never have set up `process_buffers_`.
@@ -930,13 +940,8 @@ bool CLAP_ABI clap_plugin_proxy::ext_state_save(const clap_plugin_t* plugin,
     const clap::ext::state::plugin::SaveResponse response =
         self->bridge_.send_main_thread_message(
             clap::ext::state::plugin::Save{.instance_id = self->instance_id()});
-    if (response.result) {
-        response.result->write_to_stream(*stream);
-
-        return true;
-    } else {
-        return false;
-    }
+    // A save the host's stream did not take completely is reported as failed
+    return response.result && response.result->write_to_stream(*stream);
 }
 
 bool CLAP_ABI clap_plugin_proxy::ext_state_load(const clap_plugin_t* plugin,
@@ -980,12 +985,9 @@ bool CLAP_ABI clap_plugin_proxy::ext_voice_info_get(const clap_plugin_t* plugin,
 }
 
 void clap_plugin_proxy::maybe_query_parameter_info() {
-    // We'll assume that the plugin has at least one parameter. If it does not
-    // have any parameters then everything will work as expected, except that
-    // the parameter count is not cached.
     {
         std::lock_guard lock(param_info_cache_mutex_);
-        if (!param_info_cache_.empty()) {
+        if (param_info_cache_valid_) {
             return;
         }
     }
@@ -999,4 +1001,5 @@ void clap_plugin_proxy::maybe_query_parameter_info() {
 
     std::lock_guard lock(param_info_cache_mutex_);
     param_info_cache_ = std::move(response.infos);
+    param_info_cache_valid_ = true;
 }

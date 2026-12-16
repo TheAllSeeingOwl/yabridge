@@ -118,20 +118,28 @@ ClapBridge::ClapBridge(MainContext& main_context,
     // the plugin wants to manipulate the path then this may result in
     // unexpected behavior. Wine can convert these paths for us, but we'd get a
     // `WCHAR*` back which we must first convert back to UTF-8.
+    if (!entry_->init) {
+        // `deinit()` must not be called without a successful `init()`
+        [[maybe_unused]] auto _ = entry_.release();
+        throw std::runtime_error("'" + plugin_dll_path +
+                                 "' does not provide 'clap_entry->init()'.");
+    }
+
     bool init_success;
     WCHAR* dos_plugin_dll_path(wine_get_dos_file_name(plugin_dll_path.c_str()));
     if (dos_plugin_dll_path) {
-        static_assert(sizeof(WCHAR) == sizeof(char16_t));
-        std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>
-            converter;
-        const std::string converted_plugin_path =
-            std::string(converter.to_bytes(std::u16string(
-                reinterpret_cast<char16_t*>(dos_plugin_dll_path))));
+        // `std::wstring_convert`, which this used before, is deprecated
+        const int converted_size = WideCharToMultiByte(
+            CP_UTF8, 0, dos_plugin_dll_path, -1, nullptr, 0, nullptr, nullptr);
+        std::string converted_plugin_path(
+            converted_size > 0 ? static_cast<size_t>(converted_size) - 1 : 0,
+            '\0');
+        if (converted_size > 0) {
+            WideCharToMultiByte(CP_UTF8, 0, dos_plugin_dll_path, -1,
+                                converted_plugin_path.data(), converted_size,
+                                nullptr, nullptr);
+        }
 
-        // This function is not optional, but if the plugin somehow does not
-        // provide it and we'll call it anyways then the error will be less than
-        // obvious
-        assert(entry_->init);
         init_success = entry_->init(converted_plugin_path.c_str());
 
         // Can't use regular `free()` or `unique_ptr` here
@@ -729,8 +737,10 @@ void ClapBridge::run() {
                 // bridging uses a similar caching mechanism.
                 // TODO: Also do this for VST2, will require replacing the VST2
                 //       bridging with an approach similar to VST3 and CLAP
-                const uint32_t num_parameters =
-                    instance.extensions.params->count(instance.plugin.get());
+                // Parameters past the limit cannot be sent and are left out
+                const uint32_t num_parameters = std::min<uint32_t>(
+                    instance.extensions.params->count(instance.plugin.get()),
+                    clap::ext::params::plugin::GetInfosResponse::max_num_infos);
 
                 std::vector<std::optional<clap::ext::params::ParamInfo>> infos;
                 infos.reserve(num_parameters);
@@ -776,8 +786,11 @@ void ClapBridge::run() {
                 if (instance.extensions.params->value_to_text(
                         instance.plugin.get(), request.param_id, request.value,
                         display.data(), display.size())) {
+                    // A plugin may fill the whole buffer without a terminator
                     return clap::ext::params::plugin::ValueToTextResponse{
-                        .result = display.data()};
+                        .result = std::string(
+                            display.data(),
+                            strnlen(display.data(), display.size()))};
                 } else {
                     return clap::ext::params::plugin::ValueToTextResponse{
                         .result = std::nullopt};
@@ -946,10 +959,12 @@ std::optional<AudioShmBuffer::Config> ClapBridge::setup_shared_audio_buffers(
 
         std::vector<std::vector<uint32_t>> offsets(num_ports);
         for (uint32_t port = 0; port < num_ports; port++) {
+            // A port the plugin cannot describe gets no channels. This used to
+            // be an assertion, which took the Wine host down.
             clap_audio_port_info_t info{};
-            [[maybe_unused]] const bool got_info =
-                audio_ports->get(plugin, port, is_input, &info);
-            assert(got_info);
+            if (!audio_ports->get(plugin, port, is_input, &info)) {
+                continue;
+            }
 
             // If the audio port supports 64-bit audio, then we should allocate
             // enough memory for that
@@ -1151,17 +1166,20 @@ void ClapBridge::register_plugin_instance(
                     // HACK: The VST3 version of IK-Multimedia's T-RackS 5 will
                     //       hang if audio processing is done from the audio
                     //       thread while the plugin is in offline processing
-                    //       mode. So as a precaution, we'll also do offline
-                    //       processing for CLAP plugins on the GUI thread.
+                    //       mode. This is only done when it is enabled in
+                    //       `yabridge.toml`, see
+                    //       `Configuration::offline_processing_on_gui_thread`.
                     clap_process_status result;
                     auto& reconstructed = request.process.reconstruct(
                         instance.process_buffers_input_pointers,
                         instance.process_buffers_output_pointers);
-                    if (instance.render_mode == CLAP_RENDER_OFFLINE) {
+                    if (config_.offline_processing_on_gui_thread &&
+                        instance.render_mode == CLAP_RENDER_OFFLINE) {
                         result =
                             main_context_
                                 .run_in_context([&instance = instance,
                                                  &reconstructed]() {
+                                    ScopedFlushToZero gui_ftz_guard;
                                     return instance.plugin->process(
                                         instance.plugin.get(), &reconstructed);
                                 })

@@ -282,9 +282,15 @@ class EventList {
      */
     inline size_t size() const noexcept { return events_.size(); }
 
+    /**
+     * The most events one list can hold. More would fail an assertion in the
+     * serializer, so they are dropped.
+     */
+    static constexpr size_t max_num_events = 1 << 16;
+
     template <typename S>
     void serialize(S& s) {
-        s.container(events_, 1 << 16);
+        s.container(events_, max_num_events);
     }
 
    private:

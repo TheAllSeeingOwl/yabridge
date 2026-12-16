@@ -58,6 +58,16 @@ constexpr size_t max_midi_events = max_buffer_size;
 [[maybe_unused]] constexpr size_t max_string_length = 64;
 
 /**
+ * The longest string that travels in a VST2 event or response, including the
+ * terminator, and the size of the buffer that plugins and hosts write strings
+ * into. Plugins routinely write more than the SDK allows and some write more
+ * than `max_string_length`, which used to overflow a 64 byte stack buffer on
+ * the Wine side. A string that ends up in one of the host's buffers is still
+ * cut to `max_string_length`, see `DefaultDataConverter::write_data()`.
+ */
+constexpr size_t max_string_payload_length = 1024;
+
+/**
  * The maximum size for the buffer we're receiving chunks in, see
  * `max_blob_size`.
  */
@@ -319,6 +329,20 @@ struct WantsVstRect {
 };
 
 /**
+ * Marker struct for `effGetSpeakerArrangement`. The host passes two
+ * `VstSpeakerArrangement**` out-parameters, the input arrangement through
+ * `value` and the output arrangement through `data`, and the plugin points them
+ * at speaker arrangements it owns (or at null). This is used for both the data
+ * and the value payload.
+ */
+struct WantsSpeakerArrangement {
+    using Response = DynamicSpeakerArrangement;
+
+    template <typename S>
+    void serialize(S&) {}
+};
+
+/**
  * Marker struct to indicate that the event handler will return a pointer to a
  * `VstTimeInfo` struct that should be returned transfered.
  */
@@ -399,12 +423,12 @@ struct Vst2EventResult {
 
 template <typename S>
 void serialize(S& s, Vst2EventResult::Payload& payload) {
-    s.ext(payload,
-          bitsery::ext::InPlaceVariant{[](S&, std::nullptr_t&) {},
-                                       [](S& s, std::string& string) {
-                                           s.text1b(string, max_string_length);
-                                       },
-                                       [](S& s, auto& o) { s.object(o); }});
+    s.ext(payload, bitsery::ext::InPlaceVariant{
+                       [](S&, std::nullptr_t&) {},
+                       [](S& s, std::string& string) {
+                           s.text1b(string, max_string_payload_length);
+                       },
+                       [](S& s, auto& o) { s.object(o); }});
 }
 
 /**
@@ -470,7 +494,8 @@ struct Vst2Event {
                                  VstPatchChunkInfo,
                                  WantsVstRect,
                                  WantsVstTimeInfo,
-                                 WantsString>;
+                                 WantsString,
+                                 WantsSpeakerArrangement>;
 
     int opcode;
     int index;
@@ -508,15 +533,15 @@ struct Vst2Event {
 
 template <typename S>
 void serialize(S& s, Vst2Event::Payload& payload) {
-    s.ext(payload,
-          bitsery::ext::InPlaceVariant{[](S&, std::nullptr_t&) {},
-                                       [](S& s, std::string& string) {
-                                           s.text1b(string, max_string_length);
-                                       },
-                                       [](S& s, native_size_t& window_handle) {
-                                           s.value8b(window_handle);
-                                       },
-                                       [](S& s, auto& o) { s.object(o); }});
+    s.ext(payload, bitsery::ext::InPlaceVariant{
+                       [](S&, std::nullptr_t&) {},
+                       [](S& s, std::string& string) {
+                           s.text1b(string, max_string_payload_length);
+                       },
+                       [](S& s, native_size_t& window_handle) {
+                           s.value8b(window_handle);
+                       },
+                       [](S& s, auto& o) { s.object(o); }});
 }
 
 /**
@@ -553,6 +578,25 @@ struct Parameter {
 };
 
 /**
+ * The answer to a `Vst2ProcessRequest`, sent once the plugin has processed the
+ * block. The audio itself is in the shared memory buffers.
+ */
+struct Vst2ProcessResponse {
+    /**
+     * The MIDI events the plugin sent to the host through
+     * `audioMasterProcessEvents()` while it processed this block. These used
+     * to take a round trip over the host callback socket each, which tripled
+     * the time of a block for plugins that output MIDI every block.
+     */
+    std::vector<DynamicVstEvents> midi_events;
+
+    template <typename S>
+    void serialize(S& s) {
+        s.container(midi_events, max_midi_events);
+    }
+};
+
+/**
  * When the host calls `processReplacing()`, `processDoubleReplacing()`, or the
  * deprecated `process()` function on our VST2 plugin, we'll write the input
  * buffers to an `AudioShmBuffer` object that's shared between the native plugin
@@ -560,7 +604,7 @@ struct Parameter {
  * host with the rest of the .
  */
 struct Vst2ProcessRequest {
-    using Response = Ack;
+    using Response = Vst2ProcessResponse;
 
     /**
      * The number of samples per channel. We'll trust the host to never provide

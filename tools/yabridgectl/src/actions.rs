@@ -461,7 +461,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                             managed_plugins.insert(normalized_target_native_plugin_path);
 
                             install_file(
-                                true,
+                                options.force,
                                 InstallationMethod::Symlink,
                                 &vst2_plugin.path,
                                 None,
@@ -543,7 +543,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                     // bundle: https://developer.steinberg.help/display/VST/Plug-in+Format+Structure#PluginFormatStructure-MergedBundle
                     util::create_dir_all(target_windows_module_path.parent().unwrap())?;
                     install_file(
-                        true,
+                        options.force,
                         InstallationMethod::Symlink,
                         &module.original_module_path(),
                         None,
@@ -656,7 +656,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                     // So this ends up symlinking the original Windows `.clap` file to a `.clap-win`
                     // file in `~/.clap/yabridge`
                     install_file(
-                        true,
+                        options.force,
                         InstallationMethod::Symlink,
                         &clap_plugin.path,
                         None,
@@ -712,7 +712,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
     // VST2 installation location setting so switching between the two modes and then pruning works
     // as expected.
     // TODO: Move this elsewhere
-    let centralized_vst2_files = WalkDir::new(vst2_home)
+    let centralized_vst2_files = WalkDir::new(&vst2_home)
         .follow_links(true)
         .same_file_system(true)
         .into_iter()
@@ -728,7 +728,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                 None
             }
         });
-    let centralized_clap_files = WalkDir::new(clap_home)
+    let centralized_clap_files = WalkDir::new(&clap_home)
         .follow_links(true)
         .same_file_system(true)
         .into_iter()
@@ -744,7 +744,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                 None
             }
         });
-    let installed_vst3_bundles = WalkDir::new(vst3_home)
+    let installed_vst3_bundles = WalkDir::new(&vst3_home)
         .follow_links(true)
         .same_file_system(true)
         .into_iter()
@@ -839,10 +839,19 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                 }
 
                 // If the directory `file` was in is now empty, then we'll also recursively prune
-                // the empty subdirectory
+                // the empty subdirectory. This stops at the yabridge plugin directories
+                // themselves. It used to continue upwards, so pruning the last plugin could also
+                // remove an otherwise empty `~/.vst3`, and an inline VST2 leftover could take
+                // empty directories in the user's plugin folders with it.
+                let is_prunable_dir = |dir: &Path| {
+                    [&vst2_home, &vst3_home, &clap_home]
+                        .iter()
+                        .any(|home| dir != home.as_path() && dir.starts_with(home))
+                };
                 let mut parent_dir = file.path().parent();
-                while let Some(dir) =
-                    parent_dir.and_then(|dir| fs::remove_dir(dir).ok().map(|_| dir))
+                while let Some(dir) = parent_dir
+                    .filter(|dir| is_prunable_dir(dir))
+                    .and_then(|dir| fs::remove_dir(dir).ok().map(|_| dir))
                 {
                     parent_dir = dir.parent();
                 }

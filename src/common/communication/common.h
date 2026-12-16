@@ -435,20 +435,25 @@ class SocketHandler {
     void connect() {
         if (acceptor_) {
             acceptor_->accept(socket_);
-            if (shared_memory_) {
-                shared_memory_->after_connect();
-            }
         } else {
             if (shared_memory_) {
                 shared_memory_->before_connect();
             }
             socket_.connect(endpoint_);
         }
+        if (shared_memory_) {
+            shared_memory_->after_connect();
+        }
     }
 
     /**
      * Close the socket. Both sides that are actively listening will be thrown a
      * `std::system_error` when this happens.
+     *
+     * If another thread is running `receive_multi()` on this socket, this waits
+     * until that loop has ended. The owner may destroy this object right after
+     * closing it, and the woken thread would otherwise still read the shared
+     * memory that the destructor unmaps.
      */
     void close() {
         if (shared_memory_) {
@@ -460,6 +465,8 @@ class SocketHandler {
         socket_.shutdown(asio::local::stream_protocol::socket::shutdown_both,
                          err);
         socket_.close(err);
+
+        currently_listening_.wait(true);
     }
 
     /**
@@ -575,6 +582,8 @@ class SocketHandler {
      */
     template <typename T, std::invocable<T&, SerializationBufferBase&> F>
     void receive_multi(F&& callback) {
+        currently_listening_ = true;
+
         SerializationBuffer<256> buffer{};
         T object;
         while (true) {
@@ -588,11 +597,19 @@ class SocketHandler {
                 break;
             }
         }
+
+        currently_listening_ = false;
+        currently_listening_.notify_all();
     }
 
    private:
     asio::local::stream_protocol::endpoint endpoint_;
     asio::local::stream_protocol::socket socket_;
+
+    /**
+     * Set while `receive_multi()` runs, see `close()`.
+     */
+    std::atomic_bool currently_listening_ = false;
 
     /**
      * Will be used in `connect()` on the listening side to establish the
@@ -692,14 +709,14 @@ class AdHocSocketHandler {
             // where we're handling `plugin_host_callback_` VST2 events
             acceptor_.reset();
             ghc::filesystem::remove(endpoint_.path());
-            if constexpr (SharedMemoryPrimary) {
-                shared_memory_->after_connect();
-            }
         } else {
             if constexpr (SharedMemoryPrimary) {
                 shared_memory_->before_connect();
             }
             socket_.connect(endpoint_);
+        }
+        if constexpr (SharedMemoryPrimary) {
+            shared_memory_->after_connect();
         }
     }
 
@@ -719,6 +736,19 @@ class AdHocSocketHandler {
         socket_.shutdown(asio::local::stream_protocol::socket::shutdown_both,
                          err);
         socket_.close(err);
+
+        // Idle secondary connections are closed as well, which also ends the
+        // threads waiting on them on the other side
+        {
+            std::lock_guard lock(idle_secondary_sockets_mutex_);
+            secondary_sockets_closed_ = true;
+            for (auto& secondary_socket : idle_secondary_sockets_) {
+                secondary_socket->shutdown(
+                    asio::local::stream_protocol::socket::shutdown_both, err);
+                secondary_socket->close(err);
+            }
+            idle_secondary_sockets_.clear();
+        }
 
         // If another thread is currently calling `receive_multi()`, we'll wait
         // until that function has exited. We would otherwise get a
@@ -755,10 +785,6 @@ class AdHocSocketHandler {
         constexpr bool returns_void =
             std::is_void_v<std::invoke_result_t<F, Primary&>>;
 
-        // XXX: Maybe at some point we should benchmark how often this
-        //      ad hoc socket spawning mechanism gets used. If some hosts
-        //      for instance consistently and repeatedly trigger this then
-        //      we might be able to do some optimizations there.
         std::unique_lock lock(write_mutex_, std::try_to_lock);
         if (lock.owns_lock()) {
             // This was used to always block when sending the first message,
@@ -774,12 +800,31 @@ class AdHocSocketHandler {
                 return result;
             }
         } else {
+            // Another thread is using the primary socket. A secondary
+            // connection left over from an earlier call is reused if there is
+            // one. Making a new one costs a `connect()` here and an `accept()`
+            // plus a new thread on the other side: a call took about 300 us
+            // that way, against 12 us over a connection that already exists.
+            // A connection that failed is not put back.
+            std::unique_ptr<asio::local::stream_protocol::socket>
+                secondary_socket = take_idle_secondary_socket();
             try {
-                asio::local::stream_protocol::socket secondary_socket(
-                    io_context_);
-                secondary_socket.connect(endpoint_);
+                if (!secondary_socket) {
+                    secondary_socket =
+                        std::make_unique<asio::local::stream_protocol::socket>(
+                            io_context_);
+                    secondary_socket->connect(endpoint_);
+                }
 
-                return callback(secondary_socket);
+                if constexpr (returns_void) {
+                    callback(*secondary_socket);
+                    return_idle_secondary_socket(std::move(secondary_socket));
+                } else {
+                    auto result = callback(*secondary_socket);
+                    return_idle_secondary_socket(std::move(secondary_socket));
+
+                    return result;
+                }
             } catch (const std::system_error&) {
                 // So, what do we do when noone is listening on the endpoint
                 // yet? This can happen with plugin groups when the Wine
@@ -853,7 +898,16 @@ class AdHocSocketHandler {
         acceptor_.emplace(secondary_context, endpoint_);
 
         // This works the exact same was as `active_plugins` and
-        // `next_plugin_id` in `GroupBridge`
+        // `next_plugin_id` in `GroupBridge`. A secondary connection now stays
+        // open for more requests, see `send()`, so its thread keeps serving
+        // it until the other side closes it. The sockets are also kept here
+        // so they can be shut down when this stops listening, which ends the
+        // threads that are waiting for a next request. These are declared
+        // before the threads, since the threads use them until they end.
+        std::mutex secondary_sockets_mutex{};
+        std::unordered_map<
+            size_t, std::shared_ptr<asio::local::stream_protocol::socket>>
+            secondary_sockets{};
         std::unordered_map<size_t, Thread> active_secondary_requests{};
         std::atomic_size_t next_request_id{};
         std::mutex active_secondary_requests_mutex{};
@@ -861,14 +915,35 @@ class AdHocSocketHandler {
             *acceptor_, logger,
             [&](asio::local::stream_protocol::socket secondary_socket) {
                 const size_t request_id = next_request_id.fetch_add(1);
+                auto shared_socket =
+                    std::make_shared<asio::local::stream_protocol::socket>(
+                        std::move(secondary_socket));
+                {
+                    std::lock_guard sockets_lock(secondary_sockets_mutex);
+                    secondary_sockets[request_id] = shared_socket;
+                }
 
-                // We have to make sure to keep moving these sockets into the
-                // threads that will handle them
                 std::lock_guard lock(active_secondary_requests_mutex);
-                active_secondary_requests[request_id] = Thread(
-                    [&, request_id](
-                        asio::local::stream_protocol::socket secondary_socket) {
-                        secondary_callback(secondary_socket);
+                active_secondary_requests[request_id] =
+                    Thread([&, request_id, shared_socket]() {
+                        while (true) {
+                            try {
+                                secondary_callback(*shared_socket);
+                            } catch (...) {
+                                // The other side closed the connection, or
+                                // this side is shutting down. Anything else
+                                // that gets here also ends the connection,
+                                // so the other side sees an error instead of
+                                // this process terminating.
+                                break;
+                            }
+                        }
+
+                        {
+                            std::lock_guard sockets_lock(
+                                secondary_sockets_mutex);
+                            secondary_sockets.erase(request_id);
+                        }
 
                         // When we have processed this request, we'll join the
                         // thread again with the thread that's handling
@@ -881,8 +956,7 @@ class AdHocSocketHandler {
                             // `std::jthread`/`Win32Thread`
                             active_secondary_requests.erase(request_id);
                         });
-                    },
-                    std::move(secondary_socket));
+                    });
             });
 
         Thread secondary_requests_handler([&]() {
@@ -906,12 +980,32 @@ class AdHocSocketHandler {
             }
         }
 
-        // After the primary socket gets terminated (during shutdown) we'll make
-        // sure all outstanding jobs have been processed and then drop all work
-        // from the IO context
-        std::lock_guard lock(active_secondary_requests_mutex);
-        secondary_context.stop();
-        acceptor_.reset();
+        // After the primary socket gets terminated (during shutdown) we stop
+        // accepting connections and drop all work from the IO context
+        {
+            std::lock_guard lock(active_secondary_requests_mutex);
+            secondary_context.stop();
+            acceptor_.reset();
+        }
+        {
+            Thread acceptor_thread = std::move(secondary_requests_handler);
+        }
+
+        // The threads serving secondary connections may be waiting for a next
+        // request. Shutting their sockets down wakes them, and they are
+        // joined before `close()` is allowed to return.
+        {
+            std::lock_guard sockets_lock(secondary_sockets_mutex);
+            for (auto& [id, secondary_socket] : secondary_sockets) {
+                std::error_code err;
+                secondary_socket->shutdown(
+                    asio::local::stream_protocol::socket::shutdown_both, err);
+            }
+        }
+        {
+            std::lock_guard lock(active_secondary_requests_mutex);
+            active_secondary_requests.clear();
+        }
 
         currently_listening_ = false;
         currently_listening_.notify_all();
@@ -1004,6 +1098,36 @@ class AdHocSocketHandler {
     std::optional<asio::local::stream_protocol::acceptor> acceptor_;
 
     /**
+     * Take an idle secondary connection, or a null pointer if there is none.
+     */
+    std::unique_ptr<asio::local::stream_protocol::socket>
+    take_idle_secondary_socket() {
+        std::lock_guard lock(idle_secondary_sockets_mutex_);
+        if (idle_secondary_sockets_.empty()) {
+            return nullptr;
+        }
+
+        auto secondary_socket = std::move(idle_secondary_sockets_.back());
+        idle_secondary_sockets_.pop_back();
+        return secondary_socket;
+    }
+
+    /**
+     * Keep a secondary connection that just finished a call for the next
+     * call, unless enough are kept already or this handler has been closed.
+     * Otherwise the connection is closed here.
+     */
+    void return_idle_secondary_socket(
+        std::unique_ptr<asio::local::stream_protocol::socket>
+            secondary_socket) {
+        std::lock_guard lock(idle_secondary_sockets_mutex_);
+        if (!secondary_sockets_closed_ &&
+            idle_secondary_sockets_.size() < max_idle_secondary_sockets) {
+            idle_secondary_sockets_.push_back(std::move(secondary_socket));
+        }
+    }
+
+    /**
      * The primary connection's data channel when `SharedMemoryPrimary` is set.
      * Created in the constructor and never reset afterwards.
      */
@@ -1033,6 +1157,17 @@ class AdHocSocketHandler {
      * this fallback behaviour should only happen during initialization.
      */
     std::atomic_bool sent_first_event_ = false;
+
+    /**
+     * Secondary connections that are not in use, see `send()`. Each of them
+     * has a thread on the other side waiting for its next request, so only a
+     * few are kept.
+     */
+    std::vector<std::unique_ptr<asio::local::stream_protocol::socket>>
+        idle_secondary_sockets_;
+    std::mutex idle_secondary_sockets_mutex_;
+    bool secondary_sockets_closed_ = false;
+    static constexpr size_t max_idle_secondary_sockets = 4;
 };
 
 /**
@@ -1280,20 +1415,25 @@ class TypedMessageHandler
                 // We do the visiting here using a templated lambda. This way we
                 // always know for sure that the function returns the correct
                 // type, and we can scrap a lot of boilerplate elsewhere.
+                // The request is passed by reference. It lives in this thread's
+                // `persistent_object` until the next message arrives, which is
+                // after the callback returned, and copying it used to copy
+                // every state blob a second time.
                 std::visit(
-                    [&]<typename T>(T object) {
+                    [&]<typename T>(T& object) {
                         // An exception escaping this thread terminates the
                         // whole process. This happens for instance when a
                         // callback arrives for an object that has already been
                         // removed. Sending back a default response instead
-                        // keeps both sides in sync. Socket errors still end
-                        // the loop as before.
+                        // keeps both sides in sync. This includes
+                        // `std::system_error`s thrown by the callback: if the
+                        // connection is gone, writing the response fails and
+                        // ends the loop anyway, and otherwise the loop has no
+                        // reason to stop.
                         typename T::Response response =
                             [&]() -> typename T::Response {
                             try {
                                 return callback(object);
-                            } catch (const std::system_error&) {
-                                throw;
                             } catch (const std::exception& error) {
                                 // Some responses can only be serialized when
                                 // they refer to the request's actual output

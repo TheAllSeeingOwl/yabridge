@@ -30,7 +30,8 @@ Vst2Event::Payload DefaultDataConverter::read_data(const int /*opcode*/,
     // `DispatchDataConverter` and `HostCallbackDataConverter`.
     const char* str = static_cast<const char*>(data);
     if (str[0] != 0) {
-        return std::string(str);
+        // Anything longer could not be sent, see `max_string_payload_length`
+        return std::string(str, strnlen(str, max_string_payload_length - 1));
     } else {
         return WantsString{};
     }

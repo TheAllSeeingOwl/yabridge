@@ -6,6 +6,117 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Breaking changes
+
+- Protocol version 10. VST2 speaker arrangement requests, VST2 processing
+  responses, VST3 parameter changes and the configuration sent to the Wine
+  plugin host changed.
+
+### Added
+
+- The `offline_processing_on_gui_thread` yabridge.toml option runs `process()`
+  on the Wine GUI thread during offline rendering, which yabridge used to do
+  for every plugin. IK Multimedia's T-RackS 5 needs it.
+
+### Changed
+
+- Offline rendering stays on the audio thread and gets flush-to-zero. With a
+  test plugin the bridge overhead per 512 sample block went from 15 to about
+  7 µs, and a workload that produces denormals went from 193 to 109 µs per
+  block. Plugins in a group no longer render one after another.
+- MIDI events that a VST2 plugin sends while it processes a block come back
+  with the processed block instead of taking a round trip over the callback
+  socket each. With one event per 64 sample block, the median time per block
+  went from 45 to 18 µs.
+- Calls made while another call on the same connection is in progress reuse up
+  to four extra connections. Opening a connection and starting a thread for it
+  on the other side cost about 300 µs per call, a reused one about 15 µs.
+- The Wine version printed when a plugin loads is looked up once per process.
+  Running `wine --version` takes 50 to 70 ms behind a wrapper script, and in a
+  plugin group instances after the first now load in about 22 ms instead of 85
+  to 110 ms.
+- Audio threads set denormals-are-zero together with flush-to-zero. Arithmetic
+  on denormal inputs was about 20% slower without it on an AMD Zen 4 CPU.
+- Requests are no longer copied before they are handled, so loading plugin
+  state copies the data once less (256 MB: about 1.25 to 1.1 s).
+- `YABRIDGE_NO_SHM_CHANNEL` is only read on the plugin side. The Wine plugin
+  host uses shared memory exactly when the plugin side created it, so a plugin
+  group host serving hosts with and without the variable no longer leaves the
+  audio thread of one of them waiting forever.
+- D-Bus notifications use a private connection instead of the host's shared
+  one, and a failed setup is not retried and logged for every notification.
+- `yabridgectl sync --prune` only removes empty directories inside yabridge's
+  plugin directories, and a sync no longer recreates links to Windows plugin
+  files that are already correct.
+
+### Fixed
+
+- VST2 plugins that write names or parameter texts longer than 63 characters
+  overflowed a 64 byte buffer and took down the Wine plugin host. Strings up to
+  1023 characters now travel, and are cut to 63 characters where they are
+  written into the host's buffers, as before.
+- `effGetSpeakerArrangement` passes the host's `VstSpeakerArrangement**`
+  out-parameters on. It used to treat them like the set call, so the host got
+  success with null pointers, and a host that left them uninitialized could
+  have its stack read.
+- VST3 output parameter queues are allocated one by one and reused. Adding a
+  17th queue in a block moved the earlier ones, so plugins that held on to them
+  wrote to freed memory. `addParameterData()` returns the existing queue for a
+  parameter and `addPoint()` keeps points sorted and replaces a point at the
+  same offset, as in the VST3 SDK.
+- A CLAP host stream that reports an error during state saving made yabridge
+  fail an assertion and take the host down. The save is reported as failed.
+- A plugin group host could crash when a host using VST2 plugins in it died:
+  the audio thread was joined only after its shared memory had been unmapped.
+- CLAP `request_restart()` and `request_process()` made the plugin's calling
+  thread, often its audio thread, wait for the host's GUI thread. The Wine side
+  now sends them without waiting, and the plugin side calls them right away.
+- VST3 component handler, progress and unit callbacks, and CLAP callbacks, no
+  longer hold the plugin map lock while they call the host, which could freeze
+  together with the creation or removal of another instance. The VST3 resize
+  and context menu callbacks no longer use a plug view that may be destroyed
+  meanwhile.
+- SysEx events of exactly 16 MiB, VST3 text events longer than 127 characters,
+  CLAP log messages over 64 KiB and more than 65,536 events, parameters or
+  points failed an assertion when sent. They are cut or dropped where they come
+  in. VST3 attribute values up to 1 GiB can be sent.
+- Strings in fixed size arrays from CLAP plugins, VST3 `String128` values and
+  VST2 parameter labels are read up to the end of their array instead of up to
+  a terminator that may be missing.
+- CLAP hosts that leave out event lists or audio port arrays get an error for
+  the block, a missing SysEx buffer or event is skipped, a port without sample
+  pointers gets no channels, a port no longer keeps a stale pointer for the
+  other sample format, and a CLAP descriptor or host without a name no longer
+  fails an assertion.
+- A full `/dev/shm` is reported when the audio buffers are set up, instead of a
+  `SIGBUS` on the audio thread later. Shrinking the buffers to nothing no longer
+  leaks the old mapping.
+- A missing `PATH` or an empty environment no longer fails an assertion.
+- Exceptions thrown by a request handler no longer end that connection's
+  message loop, and the shared memory channel no longer reads the asio socket
+  while another thread closes it.
+- Closing an audio socket no longer happens while holding the lock that its
+  message loop may need, and `MutualRecursionHelper` no longer runs a function
+  with its mutex held.
+- The random part of socket names used eight distinct characters in sorted
+  order and never `z`.
+- CLAP and VST3 entry points are counted under a mutex, as the CLAP headers ask
+  for, in the plugin libraries and in the chainloaders.
+- A VST2 plugin that changes its channel count while processing can no longer
+  make yabridge write past its audio buffers, and a failed VST2 bridge setup
+  waits for its callback thread before freeing what it uses.
+- A context menu item without a target, a CLAP plugin without
+  `clap_entry->init()` or with an audio port it cannot describe, and a VST2
+  `setParameter()` response no longer fail assertions or call through null.
+- CLAP plugins without parameters are no longer asked for them on every
+  `params->count()` call.
+- `Win32Thread`'s move assignment waits for the thread it replaces, like its
+  destructor.
+- yabridgectl no longer panics on a `moduleinfo.json` class ID with non-ASCII
+  characters, and finds CLAP plugins with an uppercase extension.
+
 ## [7.0.0] - 2026-12-16
 
 ### Breaking changes

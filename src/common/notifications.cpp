@@ -35,9 +35,16 @@ constexpr char libdbus_library_fallback_name[] = "libdbus-1.so";
 std::atomic<void*> libdbus_handle = nullptr;
 std::mutex libdbus_mutex;
 
+/**
+ * Set when setting up D-Bus failed once. Every later notification would
+ * otherwise try again and log the same error again.
+ */
+std::atomic_bool libdbus_setup_failed = false;
+
 // We'll fetch all of these functions at runtime when send a first notification
 #define LIBDBUS_FUNCTIONS                     \
-    X(dbus_bus_get)                           \
+    X(dbus_bus_get_private)                   \
+    X(dbus_connection_close)                  \
     X(dbus_connection_flush)                  \
     X(dbus_connection_send)                   \
     X(dbus_connection_set_exit_on_disconnect) \
@@ -64,6 +71,8 @@ LIBDBUS_FUNCTIONS
  * initialized.
  */
 static void close_dbus_connection(DBusConnection* connection) {
+    // A private connection has to be closed before the last reference goes
+    libdbus_connection_close(connection);
     libdbus_connection_unref(connection);
 }
 
@@ -83,6 +92,9 @@ bool setup_libdbus() {
     if (libdbus_handle) {
         return true;
     }
+    if (libdbus_setup_failed) {
+        return false;
+    }
 
     Logger logger = Logger::create_exception_logger();
 
@@ -92,9 +104,16 @@ bool setup_libdbus() {
         if (!handle) {
             logger.log("Could not load '" + std::string(libdbus_library_name) +
                        "', not sending desktop notifications");
+            libdbus_setup_failed = true;
             return false;
         }
     }
+
+    const auto fail = [&]() {
+        dlclose(handle);
+        libdbus_setup_failed = true;
+        return false;
+    };
 
 #define X(name)                                                             \
     do {                                                                    \
@@ -104,7 +123,7 @@ bool setup_libdbus() {
             logger.log("Could not find '" + std::string(#name) + "' in '" + \
                        std::string(libdbus_library_name) +                  \
                        "', not sending desktop notifications");             \
-            return false;                                                   \
+            return fail();                                                  \
         }                                                                   \
     } while (false);
 
@@ -112,24 +131,30 @@ bool setup_libdbus() {
 
 #undef X
 
-    // With every function ready, we can try connecting to the D-Bus interface
+    // With every function ready, we can try connecting to the D-Bus interface.
+    // This uses a private connection. `dbus_bus_get()` returns the process'
+    // shared connection, which the host application may use as well, and the
+    // settings changed below would then change its connection too.
     DBusError error;
     libdbus_error_init(&error);
 
-    libdbus_connection.reset(
-        libdbus_bus_get(DBusBusType::DBUS_BUS_SESSION, &error));
-    if (libdbus_error_is_set(&error)) {
-        assert(error.message);
+    DBusConnection* connection =
+        libdbus_bus_get_private(DBusBusType::DBUS_BUS_SESSION, &error);
+    if (libdbus_error_is_set(&error) || !connection) {
         logger.log("Could not connect to D-Bus session bus: " +
-                   std::string(error.message));
-        libdbus_error_free(&error);
+                   std::string(libdbus_error_is_set(&error) && error.message
+                                   ? error.message
+                                   : "unknown error"));
+        if (libdbus_error_is_set(&error)) {
+            libdbus_error_free(&error);
+        }
 
-        return false;
+        return fail();
     }
-    assert(libdbus_connection);
+    libdbus_connection.reset(connection);
 
-    // While the connection should not be closed while this plugin is alive,
-    // this does sound extremely dangerous and why is it enabled by default?
+    // libdbus would otherwise call `_exit()` on this process when the session
+    // bus goes away
     libdbus_connection_set_exit_on_disconnect(libdbus_connection.get(), false);
 
     // This is only set at the very end since this indicates that everything

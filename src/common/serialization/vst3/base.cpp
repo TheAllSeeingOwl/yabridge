@@ -67,6 +67,16 @@ const Steinberg::Vst::TChar* u16string_to_tchar_pointer(
 #endif
 }
 
+std::u16string string128_to_u16string(const Steinberg::Vst::String128 string) {
+    constexpr size_t max_length = std::extent_v<Steinberg::Vst::String128> - 1;
+    size_t length = 0;
+    while (length < max_length && string[length] != 0) {
+        length++;
+    }
+
+    return tchar_pointer_to_u16string(string, static_cast<uint32>(length));
+}
+
 void copy_to_string128(const std::u16string& string,
                        Steinberg::Vst::String128 buffer) noexcept {
     const size_t length = std::min(

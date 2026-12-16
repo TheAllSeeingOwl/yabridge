@@ -16,6 +16,8 @@
 
 #include "param-value-queue.h"
 
+#include <algorithm>
+
 YaParamValueQueue::YaParamValueQueue() noexcept {FUNKNOWN_CTOR}
 
 YaParamValueQueue::~YaParamValueQueue() noexcept {
@@ -40,8 +42,11 @@ void YaParamValueQueue::repopulate(
         return;
     }
 
-    queue_.resize(static_cast<size_t>(point_count));
-    for (int32 i = 0; i < point_count; i++) {
+    // More points than can be sent are dropped
+    const int32 num_points = static_cast<int32>(
+        std::min(static_cast<size_t>(point_count), max_num_points));
+    queue_.resize(static_cast<size_t>(num_points));
+    for (int32 i = 0; i < num_points; i++) {
         // We're skipping the assertions here and just assume that the function
         // returns `kResultOk`
         original_queue.getPoint(i, queue_[i].first, queue_[i].second);
@@ -91,8 +96,30 @@ tresult PLUGIN_API YaParamValueQueue::getPoint(
 tresult PLUGIN_API YaParamValueQueue::addPoint(int32 sampleOffset,
                                                Steinberg::Vst::ParamValue value,
                                                int32& index /*out*/) {
-    index = static_cast<int32>(queue_.size());
-    queue_.push_back({sampleOffset, value});
+    // This does what the SDK's `ParameterValueQueue::addPoint()` does: points
+    // stay sorted by their sample offset, and a point at an offset that
+    // already has one replaces it
+    size_t destination = queue_.size();
+    for (size_t i = 0; i < queue_.size(); i++) {
+        if (queue_[i].first == sampleOffset) {
+            queue_[i].second = value;
+            index = static_cast<int32>(i);
+            return Steinberg::kResultOk;
+        }
+        if (queue_[i].first > sampleOffset) {
+            destination = i;
+            break;
+        }
+    }
+
+    // A queue that cannot grow any further could not be sent
+    if (queue_.size() >= max_num_points) {
+        return Steinberg::kResultFalse;
+    }
+
+    queue_.insert(queue_.begin() + static_cast<ptrdiff_t>(destination),
+                  {sampleOffset, value});
+    index = static_cast<int32>(destination);
 
     return Steinberg::kResultOk;
 }

@@ -385,6 +385,14 @@ class Vst3PluginProxyImpl : public Vst3PluginProxy {
     std::atomic<Vst3PlugViewProxyImpl*> last_created_plug_view_ = nullptr;
 
     /**
+     * Held while a callback queues a task for `last_created_plug_view_`, and
+     * while the view clears that pointer as the first thing in its destructor.
+     * A callback that found the view can then rely on it until its task is
+     * queued, see `Vst3PlugViewProxyImpl::try_schedule_gui_task()`.
+     */
+    std::mutex plug_view_mutex_;
+
+    /**
      * A pointer to a context menu returned by the host as a response to a call
      * to `IComponentHandler3::createContextMenu`, as well as all targets we've
      * created for it. This way we can drop both all at once.

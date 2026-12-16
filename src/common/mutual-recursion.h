@@ -31,6 +31,7 @@
 #endif
 #include <asio/dispatch.hpp>
 #include <asio/io_context.hpp>
+#include <asio/post.hpp>
 
 #include "utils.h"
 
@@ -223,11 +224,22 @@ class MutualRecursionHelper {
             return std::nullopt;
         }
 
-        // This function is only used in synchronous contexts, so we'll just
-        // pretend that we're not doing any async things here
+        // When this thread is the one running the innermost context, the
+        // function runs right here. That used to happen inside
+        // `asio::dispatch()` with the mutex still held, so a function that
+        // started another mutually recursive call locked it a second time.
+        asio::io_context& context = *mutual_recursion_contexts_.back();
+        if (context.get_executor().running_in_this_thread()) {
+            mutual_recursion_lock.unlock();
+            return fn();
+        }
+
+        // The task has to be queued while the mutex is held. `fork()` removes
+        // the context under the same mutex, and a task queued before that
+        // still runs before the context's `run()` returns.
         std::packaged_task<Result()> do_call(std::forward<F>(fn));
         std::future<Result> do_call_response = do_call.get_future();
-        asio::dispatch(*mutual_recursion_contexts_.back(), std::move(do_call));
+        asio::post(context, std::move(do_call));
         mutual_recursion_lock.unlock();
 
         return do_call_response.get();

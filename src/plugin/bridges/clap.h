@@ -225,10 +225,13 @@ class ClapPluginBridge : PluginBridge<ClapSockets<std::jthread>> {
         //       workaorunds
         if constexpr (std::is_void_v<Result>) {
             if (const auto result =
-                    mutual_recursion_.maybe_handle([f = std::forward<F>(fn)]() {
-                        f();
-                        return Ack{};
-                    })) {
+                    // `fn` is captured by reference. `maybe_handle()` runs it
+                    // before returning, and when it does not, `fn` is passed
+                    // on below and must not have been moved from.
+                mutual_recursion_.maybe_handle([&fn]() {
+                    fn();
+                    return Ack{};
+                })) {
                 // Apparently there's no way to just create a ready future
                 std::promise<void> result_promise;
                 result_promise.set_value();

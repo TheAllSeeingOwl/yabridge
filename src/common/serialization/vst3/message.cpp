@@ -16,12 +16,15 @@
 
 #include "message.h"
 
+#include "../../utils.h"
+
 YaMessagePtr::YaMessagePtr() noexcept {FUNKNOWN_CTOR}
 
 YaMessagePtr::YaMessagePtr(IMessage& message)
-    : message_id_(message.getMessageID()
-                      ? std::make_optional<std::string>(message.getMessageID())
-                      : std::nullopt),
+    : message_id_(message.getMessageID() ? std::make_optional(bounded_string(
+                                               message.getMessageID(),
+                                               max_message_id_length))
+                                         : std::nullopt),
       original_message_ptr_(static_cast<native_size_t>(
           reinterpret_cast<size_t>(&message))){FUNKNOWN_CTOR}
 
@@ -50,7 +53,7 @@ Steinberg::FIDString PLUGIN_API YaMessagePtr::getMessageID() {
 
 void PLUGIN_API YaMessagePtr::setMessageID(Steinberg::FIDString id /*in*/) {
     if (id) {
-        message_id_ = id;
+        message_id_ = bounded_string(id, max_message_id_length);
     } else {
         message_id_.reset();
     }

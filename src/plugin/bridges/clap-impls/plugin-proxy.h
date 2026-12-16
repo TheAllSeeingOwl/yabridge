@@ -402,5 +402,11 @@ class clap_plugin_proxy {
      * `false` when querying info for a parameter that should be in range.
      */
     std::vector<std::optional<clap::ext::params::ParamInfo>> param_info_cache_;
+    /**
+     * Whether `param_info_cache_` holds the plugin's current parameters. An
+     * empty cache is a valid answer for a plugin without parameters, which used
+     * to be asked again on every call.
+     */
+    bool param_info_cache_valid_ = false;
     std::mutex param_info_cache_mutex_;
 };

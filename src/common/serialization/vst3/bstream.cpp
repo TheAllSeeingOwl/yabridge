@@ -81,7 +81,7 @@ YaBStream::YaBStream(Steinberg::IBStream* stream) {
         Steinberg::Vst::String128 vst_string{0};
         if (stream_attributes->getFileName(vst_string) ==
             Steinberg::kResultOk) {
-            file_name_.emplace(tchar_pointer_to_u16string(vst_string));
+            file_name_.emplace(string128_to_u16string(vst_string));
         }
 
         if (Steinberg::IPtr<Steinberg::Vst::IAttributeList>

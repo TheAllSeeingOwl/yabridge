@@ -33,25 +33,33 @@
 namespace clap {
 namespace plugin {
 
+/**
+ * A descriptor string that may be missing, cut to what can be sent.
+ */
+static std::optional<std::string> optional_string(const char* string) {
+    return string ? std::optional(
+                        bounded_string(string, Descriptor::max_string_length))
+                  : std::nullopt;
+}
+
 Descriptor::Descriptor(const clap_plugin_descriptor_t& original)
     : clap_version(original.clap_version),
-      id((assert(original.id), original.id)),
-      name((assert(original.name), original.name)),
-      vendor(original.vendor ? std::optional(original.vendor) : std::nullopt),
-      url(original.url ? std::optional(original.url) : std::nullopt),
-      manual_url(original.manual_url ? std::optional(original.manual_url)
-                                     : std::nullopt),
-      support_url(original.support_url ? std::optional(original.support_url)
-                                       : std::nullopt),
-      version(original.version ? std::optional(original.version)
-                               : std::nullopt),
-      description(original.description ? std::optional(original.description)
-                                       : std::nullopt) {
+      // Every string is cut to what can be sent, and a missing ID or name
+      // becomes an empty string instead of an assertion failure
+      id(bounded_string(original.id, max_string_length)),
+      name(bounded_string(original.name, max_string_length)),
+      vendor(optional_string(original.vendor)),
+      url(optional_string(original.url)),
+      manual_url(optional_string(original.manual_url)),
+      support_url(optional_string(original.support_url)),
+      version(optional_string(original.version)),
+      description(optional_string(original.description)) {
     // The features array is stored as an envp-style null terminated array
     const char* const* orig_features = original.features;
     if (orig_features) {
-        while (*orig_features) {
-            features.push_back(*orig_features);
+        while (*orig_features && features.size() < max_num_features) {
+            features.push_back(
+                bounded_string(*orig_features, max_string_length));
             orig_features++;
         }
     }

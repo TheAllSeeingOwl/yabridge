@@ -52,7 +52,7 @@ const char* audio_port_type_to_string(AudioPortType port_type) {
 
 AudioPortInfo::AudioPortInfo(const clap_audio_port_info_t& original)
     : id(original.id),
-      name(original.name),
+      name(string_from_buffer(original.name)),
       flags(original.flags),
       channel_count(original.channel_count),
       port_type(parse_audio_port_type(original.port_type)),

@@ -24,6 +24,7 @@
 #include <clap/plugin.h>
 
 #include "../../bitsery/ext/in-place-optional.h"
+#include "../../utils.h"
 #include "../audio-shm.h"
 #include "../common.h"
 #include "host.h"
@@ -39,6 +40,14 @@ namespace plugin {
  * Owned wrapper around `clap_plugin_descriptor` for serialization purposes.
  */
 struct Descriptor {
+    /**
+     * The longest string that can be sent, not counting the terminator, and
+     * the most features. Longer strings are cut and further features are left
+     * out when the descriptor is parsed.
+     */
+    static constexpr size_t max_string_length = 4095;
+    static constexpr size_t max_num_features = 4096;
+
     /**
      * Parse a plugin-provided descriptor so it can be serialized and sent to
      * the native CLAP plugin.

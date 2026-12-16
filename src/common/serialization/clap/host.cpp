@@ -33,10 +33,16 @@ namespace host {
 
 Host::Host(const clap_host_t& original)
     : clap_version(original.clap_version),
-      name((assert(original.name), original.name)),
-      vendor(original.vendor ? std::optional(original.vendor) : std::nullopt),
-      url(original.url ? std::optional(original.url) : std::nullopt),
-      version((assert(original.version), original.version)) {}
+      // Cut to what can be sent. A host that leaves out its name or version
+      // gets empty strings instead of an assertion failure.
+      name(bounded_string(original.name, max_string_length)),
+      vendor(original.vendor ? std::optional(bounded_string(original.vendor,
+                                                            max_string_length))
+                             : std::nullopt),
+      url(original.url
+              ? std::optional(bounded_string(original.url, max_string_length))
+              : std::nullopt),
+      version(bounded_string(original.version, max_string_length)) {}
 
 std::array<std::pair<bool, const char*>, 11> SupportedHostExtensions::list()
     const noexcept {

@@ -26,8 +26,8 @@ ParamInfo::ParamInfo(const clap_param_info_t& original)
     : id(original.id),
       flags(original.flags),
       cookie(reinterpret_cast<size_t>(original.cookie)),
-      name(original.name),
-      module(original.module),
+      name(string_from_buffer(original.name)),
+      module(string_from_buffer(original.module)),
       min_value(original.min_value),
       max_value(original.max_value),
       default_value(original.default_value) {}

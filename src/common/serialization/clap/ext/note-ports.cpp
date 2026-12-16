@@ -26,7 +26,7 @@ NotePortInfo::NotePortInfo(const clap_note_port_info_t& original)
     : id(original.id),
       supported_dialects(original.supported_dialects),
       preferred_dialect(original.preferred_dialect),
-      name(original.name) {}
+      name(string_from_buffer(original.name)) {}
 
 void NotePortInfo::reconstruct(clap_note_port_info_t& port_info) const {
     port_info = clap_note_port_info_t{};

@@ -70,6 +70,13 @@ const Steinberg::Vst::TChar* u16string_to_tchar_pointer(
     const std::u16string& string) noexcept;
 
 /**
+ * Read a `String128` that a plugin or host filled in. The buffer may be filled
+ * completely without a terminator, so this stops at the end of the buffer, and
+ * the result is cut to 127 characters since that is what gets sent.
+ */
+std::u16string string128_to_u16string(const Steinberg::Vst::String128 string);
+
+/**
  * Copy an `std::u16string` into a host or plugin provided `String128` buffer,
  * truncating it if it would not fit together with its null terminator. A plain
  * `std::copy()` followed by `buffer[string.size()] = 0` writes one past the

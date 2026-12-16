@@ -23,7 +23,7 @@ namespace ext {
 namespace note_name {
 
 NoteName::NoteName(const clap_note_name_t& original)
-    : name(original.name),
+    : name(string_from_buffer(original.name)),
       port(original.port),
       key(original.key),
       channel(original.channel) {}

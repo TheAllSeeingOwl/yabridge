@@ -37,10 +37,31 @@ which were merged and then finished here:
   that only copies its input, the time yabridge adds to a 64 sample block went
   from about 19 to 11 µs for VST2 and from about 21 to 13 µs for CLAP (median
   over repeated alternating runs), and the rare slow blocks became shorter as
-  well. Setting `YABRIDGE_NO_SHM_CHANNEL` goes back to the socket.
+  well. Setting `YABRIDGE_NO_SHM_CHANNEL` in the host's environment goes back to
+  the socket. The Wine plugin host follows whatever the plugin side chose, so a
+  plugin group shared by hosts with and without the variable works.
 - VST2 MIDI no longer costs a round trip of its own before every block. It
   reaches the plugin on its audio thread together with the audio, as it would on
-  Windows.
+  Windows. MIDI that a plugin sends while it processes comes back with the
+  processed block: with a test plugin that sends one event per 64 sample block,
+  the median time per block went from 45 to 18 µs.
+- Offline rendering no longer hands every block to the Wine GUI thread, and
+  offline blocks get flush-to-zero like realtime ones. The bridge overhead per
+  512 sample block went from 15 to about 7 µs, plugins in a group no longer
+  render one after another, and a test workload that produces denormals went
+  from 193 to 109 µs per block. See `offline_processing_on_gui_thread` below for
+  plugins that need the old behaviour.
+- Calls that the host makes while another call is still in progress reuse a few
+  extra connections instead of opening a new one and starting a thread on the
+  other side each time: from about 300 to 15 µs per call. This happens whenever
+  two host threads talk to the same plugin, or to any instance of the same VST3
+  plugin.
+- Instances in a plugin group load in about 22 ms instead of 85 to 110 ms after
+  the first one, because the Wine version shown in the log is looked up once per
+  process.
+- Audio threads also set denormals-are-zero, not only flush-to-zero.
+- Loading plugin state copies the data once less: loading 256 MB went from about
+  1.25 to 1.1 s.
 - Audio messages no longer wake the plugin's GUI thread.
 - Mouse and keyboard input reaches plugins as soon as it arrives instead of on
   the next 60 Hz tick, and holding a drag costs about a third of the CPU it used
@@ -74,6 +95,23 @@ which were merged and then finished here:
 - Socket paths are shortened so they fit (#387), the Wine prefix is found along
   the whole symlink chain from the plugin file (#454), and an empty
   `wine --version` result is handled (#495).
+- VST2 plugins that write names or parameter texts longer than 63 characters no
+  longer take down the Wine plugin host. The text is cut to fit instead.
+- VST2 hosts that ask for a plugin's speaker arrangements get the plugin's
+  answer. They used to get success with null pointers.
+- VST3 plugins that add points to several output parameters in one block no
+  longer write to freed memory once they pass 16 parameters, and asking for a
+  parameter's queue twice returns the same queue, as with the VST3 SDK.
+- A CLAP host whose stream reports an error while saving state no longer
+  crashes. The save is reported as failed.
+- A plugin group host no longer crashes when a host that uses VST2 plugins in it
+  dies.
+- CLAP plugins that call `request_restart()` or `request_process()` from their
+  audio thread no longer wait for the host's GUI thread.
+- Host callbacks from VST3 and CLAP plugins no longer hold a lock that creating
+  or removing another instance of the same plugin needs, which could freeze both.
+- Many assertions on data from hosts and plugins, which took the host down in
+  release builds, are now checks that fail only the call.
 
 ### Merged upstream pull requests
 
@@ -118,6 +156,20 @@ These are open in upstream and were merged here:
   its own executable.
 - The Wine check after a sync runs in a prefix that holds plugins instead of
   creating `~/.wine`, and gives up after two minutes instead of waiting forever.
+- `yabridgectl sync --prune` only removes empty directories inside yabridge's
+  own plugin directories, not empty directories above them or in the plugin
+  folders.
+- A sync no longer deletes and recreates every link to a Windows plugin file
+  that already points to the right file, unless `--force` is given.
+- A `moduleinfo.json` with an invalid class ID no longer makes it panic.
+
+### New `yabridge.toml` option
+
+- `offline_processing_on_gui_thread = true` runs `process()` on the Wine GUI
+  thread while the host renders offline, as yabridge used to do for every
+  plugin. IK Multimedia's **T-RackS 5** hangs during offline rendering without
+  it. It costs a thread hop per block and makes the plugins in a group render
+  one after another, so it is best set only for the plugins that need it.
 
 ### Newer dependencies
 

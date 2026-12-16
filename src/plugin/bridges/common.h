@@ -373,6 +373,10 @@ class PluginBridge {
         if (config_.hide_daw) {
             other_options.push_back("hack: hide DAW name");
         }
+        if (config_.offline_processing_on_gui_thread) {
+            other_options.push_back(
+                "hack: offline processing on the GUI thread");
+        }
         if (!other_options.empty()) {
             init_msg << join_quoted_strings(other_options) << std::endl;
         } else {

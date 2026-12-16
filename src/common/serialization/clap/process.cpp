@@ -23,13 +23,11 @@ Process::Process() noexcept {}
 
 void Process::repopulate(const clap_process_t& process,
                          AudioShmBuffer& shared_audio_buffers) {
+    // `clap_plugin_proxy::plugin_process()` has checked that the event lists
+    // and the port arrays are there
     assert(process.in_events && process.out_events);
-    if (process.audio_inputs_count > 0) {
-        assert(process.audio_inputs);
-    }
-    if (process.audio_outputs_count > 0) {
-        assert(process.audio_outputs);
-    }
+    assert(process.audio_inputs_count == 0 || process.audio_inputs);
+    assert(process.audio_outputs_count == 0 || process.audio_outputs);
 
     // In this function and in every function we call, we should be careful to
     // not use `push_back`/`emplace_back` anywhere. Resizing vectors and
@@ -88,9 +86,11 @@ void Process::repopulate(const clap_process_t& process,
                                 port, channel));
             }
         } else {
-            // Only reasonable-ish (it's still not reasonable) time where
-            // neither of the pointers is set
-            assert(process.audio_inputs[port].channel_count == 0);
+            // A port without either pointer has no audio to pass on. This
+            // used to be an assertion that the port also has no channels.
+            audio_inputs_[port].channel_count = 0;
+            audio_inputs_type_[port] =
+                clap::audio_buffer::AudioBufferType::Float32;
         }
     }
 
@@ -115,9 +115,10 @@ void Process::repopulate(const clap_process_t& process,
             audio_outputs_type_[port] =
                 clap::audio_buffer::AudioBufferType::Double64;
         } else {
-            // Only reasonable-ish (it's still not reasonable) time where
-            // neither of the pointers is set
-            assert(process.audio_outputs[port].channel_count == 0);
+            // Nothing can be written back to a port without either pointer
+            audio_outputs_[port].channel_count = 0;
+            audio_outputs_type_[port] =
+                clap::audio_buffer::AudioBufferType::Float32;
         }
     }
 
@@ -153,10 +154,12 @@ const clap_process_t& Process::reconstruct(
             default:
                 audio_inputs_[port].data32 =
                     reinterpret_cast<float**>(input_pointers[port].data());
+                audio_inputs_[port].data64 = nullptr;
                 break;
             case clap::audio_buffer::AudioBufferType::Double64:
                 audio_inputs_[port].data64 =
                     reinterpret_cast<double**>(input_pointers[port].data());
+                audio_inputs_[port].data32 = nullptr;
                 break;
         }
     }
@@ -172,10 +175,12 @@ const clap_process_t& Process::reconstruct(
             default:
                 audio_outputs_[port].data32 =
                     reinterpret_cast<float**>(output_pointers[port].data());
+                audio_outputs_[port].data64 = nullptr;
                 break;
             case clap::audio_buffer::AudioBufferType::Double64:
                 audio_outputs_[port].data64 =
                     reinterpret_cast<double**>(output_pointers[port].data());
+                audio_outputs_[port].data32 = nullptr;
                 break;
         }
     }

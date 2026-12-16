@@ -16,6 +16,9 @@
 
 #pragma once
 
+#include <future>
+#include <optional>
+
 #include <function2/function2.hpp>
 
 #include "../vst3.h"
@@ -158,6 +161,30 @@ class Vst3PlugViewProxyImpl : public Vst3PlugViewProxy {
      *
      * @see Vst3HostBridge::send_mutually_recursive_message
      */
+    /**
+     * Queue `fn` on the host's run loop without waiting for it, if the host
+     * supports `IRunLoop`. Returns a null optional otherwise. This only queues
+     * the task, so it can be done while holding a lock that keeps this view
+     * alive, and the caller then waits for the result without the lock. A
+     * task still queued when this view is destroyed is dropped, and its
+     * future then reports a broken promise.
+     */
+    template <std::invocable F>
+    std::optional<std::future<std::invoke_result_t<F>>> try_schedule_gui_task(
+        F&& fn) {
+        if (!run_loop_tasks_) {
+            return std::nullopt;
+        }
+
+        std::packaged_task<std::invoke_result_t<F>()> do_call(
+            std::forward<F>(fn));
+        std::future<std::invoke_result_t<F>> do_call_response =
+            do_call.get_future();
+        run_loop_tasks_->schedule(std::move(do_call));
+
+        return do_call_response;
+    }
+
     template <std::invocable F>
     std::invoke_result_t<F> run_gui_task(F&& fn) {
         using Result = std::invoke_result_t<F>;

@@ -67,7 +67,13 @@ class InPlaceOptional {
                 }
             }
 
-            obj = ::bitsery::Access::create<T>();
+            // Constructed in place where possible, so this also works for
+            // types that cannot be copied or moved
+            if constexpr (std::is_default_constructible_v<T>) {
+                obj.emplace();
+            } else {
+                obj = ::bitsery::Access::create<T>();
+            }
             fnc(des, *obj);
         } else {
             obj = std::nullopt;

@@ -16,10 +16,12 @@
 
 #pragma once
 
-#include <llvm/small-vector.h>
+#include <algorithm>
+#include <memory>
+#include <vector>
+
 #include <pluginterfaces/vst/ivstparameterchanges.h>
 
-#include "../../bitsery/traits/small-vector.h"
 #include "base.h"
 #include "param-value-queue.h"
 
@@ -76,16 +78,41 @@ class YaParameterChanges : public Steinberg::Vst::IParameterChanges {
     addParameterData(const Steinberg::Vst::ParamID& id,
                      int32& index /*out*/) override;
 
+    /**
+     * The most queues one object can hold. `addParameterData()` refuses to
+     * add more, since the serializer would otherwise fail an assertion.
+     */
+    static constexpr size_t max_num_queues = 1 << 16;
+
     template <typename S>
     void serialize(S& s) {
-        s.container(queues_, 1 << 16);
+        // When serializing this writes the current count, when deserializing
+        // it reads the new count, and `resize()` then makes room for it
+        uint32_t num_queues = static_cast<uint32_t>(num_queues_);
+        s.value4b(num_queues);
+        resize(std::min<size_t>(num_queues, max_num_queues));
+        for (size_t i = 0; i < num_queues_; i++) {
+            s.object(*queues_[i]);
+        }
     }
 
    private:
     /**
-     * The parameter value changes queues.
+     * Use the first `num_queues` queues, allocating more if needed. Queues
+     * are never freed, so this only allocates when an object holds more
+     * queues than it ever did before.
      */
-    llvm::SmallVector<YaParamValueQueue, 16> queues_;
+    void resize(size_t num_queues);
+
+    /**
+     * The parameter value changes queues. Only the first `num_queues_` are in
+     * use. Each queue is allocated on its own so that the pointers
+     * `addParameterData()` hands out stay valid when more queues get added
+     * during the same processing cycle. Plugins hold on to those pointers.
+     * This is the same layout the SDK's `ParameterChanges` uses.
+     */
+    std::vector<std::unique_ptr<YaParamValueQueue>> queues_;
+    size_t num_queues_ = 0;
 };
 
 #pragma GCC diagnostic pop

@@ -41,11 +41,17 @@ struct Log {
     clap_log_severity severity;
     std::string msg;
 
+    /**
+     * The longest message, including the terminator. Longer messages are cut
+     * where they come in.
+     */
+    static constexpr size_t max_length = 1 << 16;
+
     template <typename S>
     void serialize(S& s) {
         s.value8b(owner_instance_id);
         s.value4b(severity);
-        s.text1b(msg, 1 << 16);
+        s.text1b(msg, max_length);
     }
 };
 

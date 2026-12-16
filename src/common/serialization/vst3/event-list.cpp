@@ -16,14 +16,32 @@
 
 #include "event-list.h"
 
+#include <algorithm>
+
 #include "../../utils.h"
+
+/**
+ * Copy the text of a note expression text, chord or scale event. These are
+ * sent as `String128` values, so a longer text is cut to fit, and a missing
+ * text pointer is read as an empty text.
+ */
+static std::u16string bounded_event_text(const Steinberg::Vst::TChar* text,
+                                         uint32 length) {
+    if (!text) {
+        return std::u16string();
+    }
+
+    return tchar_pointer_to_u16string(
+        text,
+        std::min<uint32>(length, std::extent_v<Steinberg::Vst::String128> - 1));
+}
 
 YaDataEvent::YaDataEvent() noexcept {}
 
 YaDataEvent::YaDataEvent(const Steinberg::Vst::DataEvent& event) noexcept
     : type(event.type),
       // Data that is too large to be sent is dropped, see `max_sysex_size`
-      buffer(event.bytes && event.size <= max_sysex_size
+      buffer(event.bytes && event.size < max_sysex_size
                  ? std::string(event.bytes, event.bytes + event.size)
                  : std::string()) {}
 
@@ -42,7 +60,7 @@ YaNoteExpressionTextEvent::YaNoteExpressionTextEvent(
     const Steinberg::Vst::NoteExpressionTextEvent& event) noexcept
     : type_id(event.typeId),
       note_id(event.noteId),
-      text(tchar_pointer_to_u16string(event.text, event.textLen)) {}
+      text(bounded_event_text(event.text, event.textLen)) {}
 
 Steinberg::Vst::NoteExpressionTextEvent YaNoteExpressionTextEvent::get()
     const noexcept {
@@ -59,7 +77,7 @@ YaChordEvent::YaChordEvent(const Steinberg::Vst::ChordEvent& event) noexcept
     : root(event.root),
       bass_note(event.bassNote),
       mask(event.mask),
-      text(tchar_pointer_to_u16string(event.text, event.textLen)) {}
+      text(bounded_event_text(event.text, event.textLen)) {}
 
 Steinberg::Vst::ChordEvent YaChordEvent::get() const noexcept {
     return Steinberg::Vst::ChordEvent{
@@ -75,7 +93,7 @@ YaScaleEvent::YaScaleEvent() noexcept {}
 YaScaleEvent::YaScaleEvent(const Steinberg::Vst::ScaleEvent& event) noexcept
     : root(event.root),
       mask(event.mask),
-      text(tchar_pointer_to_u16string(event.text, event.textLen)) {}
+      text(bounded_event_text(event.text, event.textLen)) {}
 
 Steinberg::Vst::ScaleEvent YaScaleEvent::get() const noexcept {
     return Steinberg::Vst::ScaleEvent{
@@ -221,8 +239,10 @@ void YaEventList::repopulate(Steinberg::Vst::IEventList& event_list) {
         return;
     }
 
-    events_.reserve(static_cast<size_t>(event_count));
-    for (int32 i = 0; i < event_count; i++) {
+    const int32 num_events = static_cast<int32>(
+        std::min(static_cast<size_t>(event_count), max_num_events));
+    events_.reserve(static_cast<size_t>(num_events));
+    for (int32 i = 0; i < num_events; i++) {
         // Events the host fails to give us are skipped rather than passed on
         // uninitialized
         Steinberg::Vst::Event event{};
@@ -273,7 +293,7 @@ tresult PLUGIN_API YaEventList::getEvent(int32 index,
 }
 
 tresult PLUGIN_API YaEventList::addEvent(Steinberg::Vst::Event& e /*in*/) {
-    if (!is_supported_event_type(e.type)) {
+    if (!is_supported_event_type(e.type) || events_.size() >= max_num_events) {
         return Steinberg::kResultFalse;
     }
 

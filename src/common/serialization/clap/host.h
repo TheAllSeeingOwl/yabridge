@@ -24,6 +24,7 @@
 #include <clap/plugin.h>
 
 #include "../../bitsery/ext/in-place-optional.h"
+#include "../../utils.h"
 #include "../common.h"
 #include "version.h"
 
@@ -37,6 +38,11 @@ namespace host {
  * host on the Wine side.
  */
 struct Host {
+    /**
+     * The longest string that can be sent, not counting the terminator.
+     */
+    static constexpr size_t max_string_length = 4095;
+
     /**
      * Parse a host descriptor so it can be serialized and sent to the Wine
      * plugin host.

@@ -84,8 +84,9 @@ impl ModuleInfo {
 
 /// Parse a hexadecimal UID from a string. Returns an error if the parsing failed.
 fn decode_hex_uid(hex_uid: &str) -> Result<[u8; 16]> {
-    if hex_uid.len() != 32 {
-        anyhow::bail!("Incorrect UID hex string length: {hex_uid:?}");
+    // The indexing below slices bytes, which panics in the middle of a multibyte character
+    if hex_uid.len() != 32 || !hex_uid.is_ascii() {
+        anyhow::bail!("Incorrect UID hex string: {hex_uid:?}");
     }
 
     // `u8::from_str_radix` only works with str slices, and there's no way to iterate over strings

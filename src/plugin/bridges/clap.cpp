@@ -56,27 +56,22 @@ ClapPluginBridge::ClapPluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const clap::host::RequestRestart& request)
                     -> clap::host::RequestRestart::Response {
-                    // Not holding on to the lock here, see `get_proxy_unlocked()`
-                    clap_plugin_proxy& plugin_proxy =
-                        get_proxy_unlocked(request.owner_instance_id);
-
-                    run_on_main_thread(plugin_proxy, [host = plugin_proxy
-                                                                 .host_]() {
-                        host->request_restart(host);
-                    }).wait();
+                    // `request_restart()` is thread-safe in CLAP and only sets
+                    // a flag in the host, so it is called right here. It used
+                    // to be run on the host's main thread while the plugin's
+                    // calling thread waited for that.
+                    const auto& [plugin_proxy, _] =
+                        get_proxy(request.owner_instance_id);
+                    plugin_proxy.host_->request_restart(plugin_proxy.host_);
 
                     return Ack{};
                 },
                 [&](const clap::host::RequestProcess& request)
                     -> clap::host::RequestProcess::Response {
-                    // Not holding on to the lock here, see `get_proxy_unlocked()`
-                    clap_plugin_proxy& plugin_proxy =
-                        get_proxy_unlocked(request.owner_instance_id);
-
-                    run_on_main_thread(plugin_proxy, [host = plugin_proxy
-                                                                 .host_]() {
-                        host->request_process(host);
-                    }).wait();
+                    // Thread-safe as well, see above
+                    const auto& [plugin_proxy, _] =
+                        get_proxy(request.owner_instance_id);
+                    plugin_proxy.host_->request_process(plugin_proxy.host_);
 
                     return Ack{};
                 },

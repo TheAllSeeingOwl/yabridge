@@ -90,6 +90,12 @@ class YaAttributeList : public Steinberg::Vst::IAttributeList {
                                          const void*& data,
                                          uint32& sizeInBytes) override;
 
+    /**
+     * The longest attribute ID that can be sent, not counting the terminator.
+     * Longer IDs are cut when they are used.
+     */
+    static constexpr size_t max_key_length = 1023;
+
     template <typename S>
     void serialize(S& s) {
         s.ext(attrs_int_, bitsery::ext::StdMap{1 << 20},
@@ -105,12 +111,12 @@ class YaAttributeList : public Steinberg::Vst::IAttributeList {
         s.ext(attrs_string_, bitsery::ext::StdMap{1 << 20},
               [](S& s, std::string& key, std::u16string& value) {
                   s.text1b(key, 1024);
-                  s.text2b(value, 1 << 20);
+                  s.text2b(value, max_blob_size / sizeof(char16_t));
               });
         s.ext(attrs_binary_, bitsery::ext::StdMap{1 << 20},
               [](S& s, std::string& key, std::vector<uint8_t>& value) {
                   s.text1b(key, 1024);
-                  s.container1b(value, 1 << 20);
+                  s.container1b(value, max_blob_size);
               });
     }
 

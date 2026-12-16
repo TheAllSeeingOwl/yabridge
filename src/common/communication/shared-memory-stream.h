@@ -59,9 +59,12 @@
  * it as they do on a socket. A message larger than the ring buffer is
  * streamed: the writer waits for the reader to make room.
  *
- * Setting `YABRIDGE_NO_SHM_CHANNEL` in the environment makes this use the
- * socket instead. The Wine plugin host inherits the environment, so both sides
- * agree.
+ * Setting `YABRIDGE_NO_SHM_CHANNEL` in the environment of the listening side
+ * (the native plugin, so the DAW's environment) makes this use the socket
+ * instead. The connecting side does not look at its own environment: it uses
+ * shared memory exactly when the listening side created the object. A plugin
+ * group host serves DAWs started with and without the variable, and every
+ * connection still agrees with itself.
  *
  * Only one thread may read and one thread may write at a time, which is the
  * same requirement a socket has.
@@ -89,7 +92,7 @@ class SharedMemoryStream {
         : socket_(socket),
           name_(shared_memory_name(endpoint)),
           listen_(listen),
-          enabled_(!getenv("YABRIDGE_NO_SHM_CHANNEL")) {
+          enabled_(!listen || !getenv("YABRIDGE_NO_SHM_CHANNEL")) {
         if (enabled_ && listen_) {
             map(true);
         }
@@ -111,22 +114,25 @@ class SharedMemoryStream {
      * Call this right before connecting on the side that does not listen. The
      * listening side created the object before it started listening, and it
      * removes the name once the connection has been accepted, so this has to
-     * happen first.
+     * happen first. When the object does not exist, the listening side runs
+     * without shared memory and so does this side, see the class description.
      *
-     * @throw std::system_error If the shared memory object does not exist.
+     * @throw std::system_error If the shared memory object exists but cannot
+     *   be mapped.
      */
     void before_connect() {
-        if (enabled_ && !listen_) {
-            map(false);
+        if (enabled_ && !listen_ && !map(false)) {
+            enabled_ = false;
         }
     }
 
     /**
-     * Call this once the socket is connected. On the listening side this
-     * removes the shared memory object's name, since the other side mapped it
-     * before connecting.
+     * Call this once the socket is connected, on both sides. On the listening
+     * side this removes the shared memory object's name, since the other side
+     * mapped it before connecting.
      */
     void after_connect() noexcept {
+        socket_fd_.store(socket_.native_handle(), std::memory_order_release);
         if (enabled_ && listen_ && !unlinked_) {
             shm_unlink(name_.c_str());
             unlinked_ = true;
@@ -311,7 +317,11 @@ class SharedMemoryStream {
                path.filename().string();
     }
 
-    void map(bool create) {
+    /**
+     * Create or open the object and map it. Returns `false` instead of
+     * throwing when the object to open does not exist.
+     */
+    bool map(bool create) {
         int fd = -1;
         if (create) {
             fd = shm_open(name_.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
@@ -331,6 +341,9 @@ class SharedMemoryStream {
             }
         } else {
             fd = shm_open(name_.c_str(), O_RDWR, 0);
+            if (fd == -1 && errno == ENOENT) {
+                return false;
+            }
         }
         if (fd == -1) {
             throw std::system_error(errno, std::system_category(),
@@ -348,6 +361,7 @@ class SharedMemoryStream {
 
         // A new object is zero filled, which is the initial state
         layout_ = static_cast<Layout*>(mapping);
+        return true;
     }
 
     uint8_t* ring_for(int pipe) const noexcept {
@@ -380,13 +394,16 @@ class SharedMemoryStream {
      * means the connection is gone.
      */
     bool peer_gone() noexcept {
-        if (!socket_.is_open()) {
+        // This runs on a waiting thread while another thread may be closing
+        // the socket, so it does not touch the asio socket. `close()` sets the
+        // flag before the socket gets closed, so a descriptor that is already
+        // gone shows up as closed here first.
+        const int socket_fd = socket_fd_.load(std::memory_order_acquire);
+        if (layout_->closed.load(std::memory_order_acquire) || socket_fd < 0) {
             return true;
         }
 
-        pollfd fd{.fd = socket_.native_handle(),
-                  .events = POLLIN | POLLRDHUP,
-                  .revents = 0};
+        pollfd fd{.fd = socket_fd, .events = POLLIN | POLLRDHUP, .revents = 0};
         return poll(&fd, 1, 0) > 0 &&
                (fd.revents & (POLLIN | POLLRDHUP | POLLHUP | POLLERR));
     }
@@ -394,7 +411,11 @@ class SharedMemoryStream {
     asio::local::stream_protocol::socket& socket_;
     const std::string name_;
     const bool listen_;
-    const bool enabled_;
+    bool enabled_;
     bool unlinked_ = false;
+    /**
+     * The socket's descriptor, stored once it is connected. See `peer_gone()`.
+     */
+    std::atomic<int> socket_fd_ = -1;
     Layout* layout_ = nullptr;
 };

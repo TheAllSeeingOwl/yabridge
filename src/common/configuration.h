@@ -133,6 +133,16 @@ class Configuration {
     bool editor_disable_host_scaling = false;
 
     /**
+     * Run `process()` on the Wine GUI thread while the host renders offline,
+     * as yabridge used to do for every plugin. That costs a thread hop for
+     * every block, and in a plugin group it makes the GUI thread process
+     * the blocks of every plugin in the group one after another. It was added
+     * because IK Multimedia's T-RackS 5 hangs when it processes offline from
+     * another thread, so it is now only done for plugins that need it.
+     */
+    bool offline_processing_on_gui_thread = false;
+
+    /**
      * The path to the configuration file that was parsed.
      */
     std::optional<ghc::filesystem::path> matched_file;
@@ -173,6 +183,7 @@ class Configuration {
               [](S& s, auto& v) { s.value4b(v); });
         s.value1b(hide_daw);
         s.value1b(editor_disable_host_scaling);
+        s.value1b(offline_processing_on_gui_thread);
 
         s.ext(matched_file, bitsery::ext::InPlaceOptional(),
               [](S& s, auto& v) { s.ext(v, bitsery::ext::GhcPath{}); });

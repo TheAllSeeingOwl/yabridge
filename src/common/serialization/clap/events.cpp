@@ -76,11 +76,12 @@ std::optional<Event> Event::parse(const clap_event_header_t& generic_event) {
                     reinterpret_cast<const clap_event_midi_sysex_t&>(
                         generic_event);
 
-                assert(event.buffer);
-
                 // Data that is too large to be sent is dropped, see
-                // `max_sysex_size`
-                if (event.size > max_sysex_size) {
+                // `max_sysex_size`. The serializer needs room for a
+                // terminator, so an event of exactly that size is too large
+                // as well. An event without data is dropped instead of
+                // taking the host down.
+                if (!event.buffer || event.size >= max_sysex_size) {
                     break;
                 }
 
@@ -142,8 +143,12 @@ void EventList::repopulate(const clap_input_events_t& in_events) {
 
     const uint32_t num_events = in_events.size(&in_events);
     for (uint32_t i = 0; i < num_events; i++) {
+        // A host that returns no event here is skipped rather than taking the
+        // host down. More events than can be sent are dropped.
         const clap_event_header_t* event = in_events.get(&in_events, i);
-        assert(event);
+        if (!event || events_.size() >= max_num_events) {
+            continue;
+        }
 
         if (std::optional<Event> parsed_event = Event::parse(*event);
             parsed_event) {
@@ -202,8 +207,11 @@ EventList::in_get(const struct clap_input_events* list, uint32_t index) {
 
 bool CLAP_ABI EventList::out_try_push(const struct clap_output_events* list,
                                       const clap_event_header_t* event) {
-    assert(list && list->ctx && event);
+    assert(list && list->ctx);
     auto self = static_cast<EventList*>(list->ctx);
+    if (!event || self->events_.size() >= max_num_events) {
+        return false;
+    }
 
     if (std::optional<Event> parsed_event = Event::parse(*event);
         parsed_event) {

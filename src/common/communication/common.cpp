@@ -77,15 +77,19 @@ ghc::filesystem::path generate_endpoint_base(const std::string& plugin_name) {
         shortened_name.resize(new_length);
     }
 
+    // Every character is drawn on its own. `std::sample()` used to pick eight
+    // distinct characters in alphabetical order, which leaves far fewer
+    // possible names, and its end iterator also left out the last character.
     std::random_device random_device;
     std::mt19937 rng(random_device());
+    std::uniform_int_distribution<size_t> character_index(
+        0, strlen(alphanumeric_characters) - 1);
     fs::path candidate_endpoint;
     do {
         std::string random_id;
-        std::sample(
-            alphanumeric_characters,
-            alphanumeric_characters + strlen(alphanumeric_characters) - 1,
-            std::back_inserter(random_id), 8, rng);
+        for (int i = 0; i < 8; i++) {
+            random_id += alphanumeric_characters[character_index(rng)];
+        }
 
         // We'll get rid of the file descriptors immediately after accepting the
         // sockets, so putting them inside of a subdirectory would only leave

@@ -43,6 +43,12 @@
  */
 class YaMessagePtr : public Steinberg::Vst::IMessage {
    public:
+    /**
+     * The longest message ID that can be sent, not counting the terminator.
+     * Longer IDs are cut.
+     */
+    static constexpr size_t max_message_id_length = 1023;
+
     YaMessagePtr() noexcept;
 
     /**

@@ -560,7 +560,7 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
                     .map(|p| p.to_owned());
                 vst3_files.push((path, subdirectory));
             }
-            Some("clap") => {
+            Some(extension) if extension.eq_ignore_ascii_case("clap") => {
                 let subdirectory = path
                     .parent()
                     .and_then(|p| p.strip_prefix(directory).ok())

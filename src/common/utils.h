@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <cstring>
 #include <optional>
+#include <string>
 
 #include <sys/resource.h>
 #include <ghc/filesystem.hpp>
@@ -194,9 +196,32 @@ size_t strlcpy_buffer(char dst[N], const std::string& src) {
 size_t strlcpy_buffer(char* dst, const std::string& src, size_t size);
 
 /**
- * A RAII wrapper that will temporarily enable the FTZ flag so that denormals
- * are automatically flushed to zero, returning to whatever the flag was
- * previously when it drops out of scope.
+ * Read a string from a fixed size `char` array in a struct filled in by a
+ * plugin or a host. The array does not need to contain a terminator: a string
+ * that fills the whole array ends there instead of running past it.
+ */
+template <size_t N>
+std::string string_from_buffer(const char (&buffer)[N]) {
+    return std::string(buffer, strnlen(buffer, N));
+}
+
+/**
+ * Read a string from a pointer, reading at most `max_length` characters.
+ * Longer strings are cut, and a null pointer is read as an empty string. Used
+ * for strings that are sent with a size limit.
+ */
+inline std::string bounded_string(const char* string, size_t max_length) {
+    return string ? std::string(string, strnlen(string, max_length))
+                  : std::string();
+}
+
+/**
+ * A RAII wrapper that will temporarily enable the FTZ and DAZ flags, returning
+ * to whatever they were previously when it drops out of scope. FTZ flushes
+ * denormal results to zero, DAZ treats denormal inputs as zero. FTZ alone
+ * still leaves the slow path for every calculation that reads a denormal,
+ * such as input samples from a plugin earlier in the chain that does not
+ * flush its own output.
  */
 class ScopedFlushToZero {
    public:
@@ -211,10 +236,10 @@ class ScopedFlushToZero {
 
    private:
     /**
-     * The previous FTZ mode. When we use this on the Wine side, this should
-     * always be disabled. But, we'll make sure to do it correctly anyhow so we
-     * don't accidentally end up disabling FTZ somewhere where it should be
-     * enabled.
+     * The previous FTZ and DAZ bits of MXCSR. When we use this on the Wine
+     * side, these should always be disabled. But, we'll make sure to do it
+     * correctly anyhow so we don't accidentally end up disabling them somewhere
+     * where they should be enabled.
      */
     std::optional<unsigned int> old_ftz_mode_;
 };

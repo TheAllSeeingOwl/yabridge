@@ -209,6 +209,21 @@ class Vst2PluginBridge : PluginBridge<Vst2Sockets<std::jthread>> {
     VstRect editor_rectangle_{};
 
     /**
+     * The input and output speaker arrangements the plugin returned from the
+     * last `effGetSpeakerArrangement()`. The host gets pointers to these, so
+     * they have to stay around after the call.
+     */
+    std::array<DynamicSpeakerArrangement, 2> speaker_arrangements_;
+
+    /**
+     * The answer to the last processing request and the buffer it is read
+     * into, both reused for every block. The answer carries the MIDI events the
+     * plugin sent during the block.
+     */
+    Vst2ProcessResponse process_response_;
+    SerializationBuffer<256> process_response_buffer_;
+
+    /**
      * Sending MIDI events sent to the host by the plugin using
      * `audioMasterProcessEvents` function has to be done during the processing
      * function. If they are sent during any other time or from another thread,

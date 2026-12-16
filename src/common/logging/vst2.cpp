@@ -456,7 +456,10 @@ void Vst2Logger::log_event(
                 },
                 [&](const WantsVstRect&) { message << "VstRect**"; },
                 [&](const WantsVstTimeInfo&) { message << "nullptr"; },
-                [&](const WantsString&) { message << "<writable_string>"; }},
+                [&](const WantsString&) { message << "<writable_string>"; },
+                [&](const WantsSpeakerArrangement&) {
+                    message << "VstSpeakerArrangement**";
+                }},
             payload);
 
         message << ")";
@@ -528,7 +531,11 @@ void Vst2Logger::log_event_response(
                 [&](const VstIOProperties&) { message << ", <io_properties>"; },
                 [&](const VstMidiKeyName&) { message << ", <key_name>"; },
                 [&](const VstParameterProperties& props) {
-                    message << ", <parameter_properties for '" << props.label
+                    // Plugins may fill the whole field without a terminator
+                    message << ", <parameter_properties for '"
+                            << std::string_view(
+                                   props.label,
+                                   strnlen(props.label, sizeof(props.label)))
                             << "'>";
                 },
                 [&](const VstRect& rect) {

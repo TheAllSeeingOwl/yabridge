@@ -275,15 +275,20 @@ class ClapSockets final : public Sockets {
      *   wasn't in the map.
      */
     bool remove_audio_thread(size_t instance_id) {
-        std::lock_guard lock(audio_thread_sockets_mutex_);
-        if (audio_thread_sockets_.contains(instance_id)) {
-            audio_thread_sockets_.at(instance_id).close();
-            audio_thread_sockets_.erase(instance_id);
-
-            return true;
-        } else {
+        // `close()` waits for the instance's message loops to end, and a
+        // handler in those loops may need this mutex to look up a socket. The
+        // sockets are taken out of the map first and closed without the lock.
+        typename decltype(audio_thread_sockets_)::node_type node;
+        {
+            std::lock_guard lock(audio_thread_sockets_mutex_);
+            node = audio_thread_sockets_.extract(instance_id);
+        }
+        if (node.empty()) {
             return false;
         }
+
+        node.mapped().close();
+        return true;
     }
 
     /**

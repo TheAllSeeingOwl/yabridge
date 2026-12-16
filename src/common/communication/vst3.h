@@ -170,15 +170,20 @@ class Vst3Sockets final : public Sockets {
      *   wasn't in the map.
      */
     bool remove_audio_processor(size_t instance_id) {
-        std::lock_guard lock(audio_processor_sockets_mutex_);
-        if (audio_processor_sockets_.contains(instance_id)) {
-            audio_processor_sockets_.at(instance_id).close();
-            audio_processor_sockets_.erase(instance_id);
-
-            return true;
-        } else {
+        // `close()` waits for the instance's message loop to end, and a
+        // handler in that loop may need this mutex to look up a socket. The
+        // socket is taken out of the map first and closed without the lock.
+        typename decltype(audio_processor_sockets_)::node_type node;
+        {
+            std::lock_guard lock(audio_processor_sockets_mutex_);
+            node = audio_processor_sockets_.extract(instance_id);
+        }
+        if (node.empty()) {
             return false;
         }
+
+        node.mapped().close();
+        return true;
     }
 
     /**

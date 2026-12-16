@@ -16,6 +16,8 @@
 
 #include "audio-shm.h"
 
+#include <fcntl.h>
+
 #include <iostream>
 
 #include "logging/common.h"
@@ -39,7 +41,9 @@ AudioShmBuffer::~AudioShmBuffer() noexcept {
     // removed, so we'll do it on both sides to reduce the chance that we leak
     // shared memory
     if (!is_moved_) {
-        munmap(shm_bytes_, config_.size);
+        if (shm_bytes_) {
+            munmap(shm_bytes_, shm_size_);
+        }
         close(shm_fd_);
         shm_unlink(config_.name.c_str());
     }
@@ -57,7 +61,9 @@ AudioShmBuffer& AudioShmBuffer::operator=(AudioShmBuffer&& o) noexcept {
     if (this != &o) {
         // Release the buffer we held until now, like the destructor does
         if (!is_moved_) {
-            munmap(shm_bytes_, config_.size);
+            if (shm_bytes_) {
+                munmap(shm_bytes_, shm_size_);
+            }
             close(shm_fd_);
             shm_unlink(config_.name.c_str());
         }
@@ -86,12 +92,31 @@ void AudioShmBuffer::resize(const Config& new_config) {
 
 void AudioShmBuffer::setup_mapping() {
     // Apparently you get a `Resource temporarily unavailable` when calling
-    // `ftruncate()` with a size of 0 on shared memory
-    if (config_.size > 0) {
-        // I don't think this can fail
-        [[maybe_unused]] const int truncate_result =
-            ftruncate(shm_fd_, config_.size);
-        assert(truncate_result == 0);
+    // `ftruncate()` with a size of 0 on shared memory. An empty buffer still
+    // has to give up the mapping it had until now.
+    if (config_.size == 0) {
+        if (shm_bytes_) {
+            munmap(shm_bytes_, shm_size_);
+            shm_bytes_ = nullptr;
+        }
+    } else {
+        // `posix_fallocate()` reserves the memory now. With only `ftruncate()`
+        // a full `/dev/shm` would show up as a `SIGBUS` once the audio thread
+        // writes to a page that cannot be backed, instead of as an error here.
+        // A buffer that shrinks gets truncated to its new size first.
+        if (config_.size < shm_size_ && ftruncate(shm_fd_, config_.size) != 0) {
+            throw std::system_error(
+                std::error_code(errno, std::system_category()),
+                "Could not resize shared memory object " + config_.name);
+        }
+        if (const int error = posix_fallocate(shm_fd_, 0, config_.size);
+            error != 0) {
+            throw std::system_error(
+                std::error_code(error, std::system_category()),
+                "Could not allocate " + std::to_string(config_.size) +
+                    " bytes of shared memory for " + config_.name +
+                    ", is /dev/shm full?");
+        }
 
         // But this can, if the user does not have permissions to use (enough)
         // locked emmory, we'll try it without locking memory and show a big

@@ -205,6 +205,13 @@ Vst2PluginBridge::Vst2PluginBridge(const ghc::filesystem::path& plugin_path,
         } catch (...) {
         }
         io_context_.stop();
+
+        // The destructor, which would join the handler, does not run when the
+        // constructor throws, and the handler uses members that are destroyed
+        // before it
+        if (host_callback_handler_.joinable()) {
+            host_callback_handler_.join();
+        }
         throw;
     }
 }
@@ -237,15 +244,18 @@ Vst2PluginBridge::~Vst2PluginBridge() noexcept {
 
 class DispatchDataConverter : public DefaultDataConverter {
    public:
-    DispatchDataConverter(std::optional<AudioShmBuffer>& process_buffers,
-                          std::vector<uint8_t>& chunk_data,
-                          AEffect& plugin,
-                          VstRect& editor_rectangle,
-                          std::string* instance_name) noexcept
+    DispatchDataConverter(
+        std::optional<AudioShmBuffer>& process_buffers,
+        std::vector<uint8_t>& chunk_data,
+        AEffect& plugin,
+        VstRect& editor_rectangle,
+        std::array<DynamicSpeakerArrangement, 2>& speaker_arrangements,
+        std::string* instance_name) noexcept
         : process_buffers_(process_buffers),
           chunk_(chunk_data),
           plugin_(plugin),
           rect_(editor_rectangle),
+          speaker_arrangements_(speaker_arrangements),
           instance_name_(instance_name) {}
 
     Vst2Event::Payload read_data(const int opcode,
@@ -331,11 +341,16 @@ class DispatchDataConverter : public DefaultDataConverter {
                 return *static_cast<const VstMidiKeyName*>(data);
                 break;
             case effSetSpeakerArrangement:
-            case effGetSpeakerArrangement:
                 // This is the output speaker configuration, the `read_value()`
                 // method below reads the input speaker configuration
                 return DynamicSpeakerArrangement(
                     *static_cast<const VstSpeakerArrangement*>(data));
+                break;
+            case effGetSpeakerArrangement:
+                // Unlike the set call, `data` and `value` point to
+                // `VstSpeakerArrangement*` variables here, which the plugin
+                // sets. They used to be read as arrangements.
+                return WantsSpeakerArrangement{};
                 break;
             // Any VST host I've encountered has properly zeroed out these their
             // string buffers, but we'll add a list of opcodes that should
@@ -389,7 +404,6 @@ class DispatchDataConverter : public DefaultDataConverter {
         const intptr_t value) const override {
         switch (opcode) {
             case effSetSpeakerArrangement:
-            case effGetSpeakerArrangement:
                 // These two events are special in that they pass a pointer to
                 // the output speaker configuration through the `data`
                 // parameter, but then they also pass a pointer to the input
@@ -398,6 +412,10 @@ class DispatchDataConverter : public DefaultDataConverter {
                 return DynamicSpeakerArrangement(
                     *static_cast<const VstSpeakerArrangement*>(
                         reinterpret_cast<void*>(value)));
+                break;
+            case effGetSpeakerArrangement:
+                // See `read_data()`
+                return WantsSpeakerArrangement{};
                 break;
             default:
                 return DefaultDataConverter::read_value(opcode, value);
@@ -489,25 +507,14 @@ class DispatchDataConverter : public DefaultDataConverter {
 
                 *static_cast<VstMidiKeyName*>(data) = properties;
             } break;
-            case effGetSpeakerArrangement: {
-                // The plugin will have updated the objects passed by the host
-                // with its preferred output speaker configuration if it
-                // supports this. The same thing happens for the input speaker
-                // configuration in `write_value()`.
-                auto speaker_arrangement =
-                    std::get<DynamicSpeakerArrangement>(response.payload);
-
-                // Reconstruct a dynamically sized `VstSpeakerArrangement`
-                // object to a buffer, and write back the results to the data
-                // parameter.
-                VstSpeakerArrangement* output =
-                    static_cast<VstSpeakerArrangement*>(data);
-                std::vector<uint8_t> reconstructed_object =
-                    speaker_arrangement.as_raw_data();
-                std::copy(reconstructed_object.begin(),
-                          reconstructed_object.end(),
-                          reinterpret_cast<uint8_t*>(output));
-            } break;
+            case effGetSpeakerArrangement:
+                // The plugin pointed the out-parameter at its output
+                // arrangement, or left it null. The host gets a pointer to a
+                // copy this bridge keeps until the next call. The input
+                // arrangement is handled in `write_value()`.
+                write_speaker_arrangement(response.payload,
+                                          speaker_arrangements_[1], data);
+                break;
             default:
                 DefaultDataConverter::write_data(opcode, data, response);
                 break;
@@ -523,21 +530,14 @@ class DispatchDataConverter : public DefaultDataConverter {
                      intptr_t value,
                      const Vst2EventResult& response) const override {
         switch (opcode) {
-            case effGetSpeakerArrangement: {
-                // Same as the above, but now for the input speaker
-                // configuration object under the `value` pointer
-                auto speaker_arrangement =
-                    std::get<DynamicSpeakerArrangement>(response.payload);
-
-                VstSpeakerArrangement* output =
-                    static_cast<VstSpeakerArrangement*>(
-                        reinterpret_cast<void*>(value));
-                std::vector<uint8_t> reconstructed_object =
-                    speaker_arrangement.as_raw_data();
-                std::copy(reconstructed_object.begin(),
-                          reconstructed_object.end(),
-                          reinterpret_cast<uint8_t*>(output));
-            } break;
+            case effGetSpeakerArrangement:
+                // Same as the above, for the input arrangement
+                if (response.value_payload) {
+                    write_speaker_arrangement(*response.value_payload,
+                                              speaker_arrangements_[0],
+                                              reinterpret_cast<void*>(value));
+                }
+                break;
             default:
                 return DefaultDataConverter::write_value(opcode, value,
                                                          response);
@@ -546,10 +546,33 @@ class DispatchDataConverter : public DefaultDataConverter {
     }
 
    private:
+    /**
+     * Point one of the host's `VstSpeakerArrangement*` out-parameters at a
+     * copy of the arrangement the plugin returned, or at null.
+     */
+    static void write_speaker_arrangement(
+        const Vst2EventResult::Payload& payload,
+        DynamicSpeakerArrangement& storage,
+        void* out_pointer) {
+        if (!out_pointer) {
+            return;
+        }
+
+        auto& output = *static_cast<VstSpeakerArrangement**>(out_pointer);
+        if (const auto* arrangement =
+                std::get_if<DynamicSpeakerArrangement>(&payload)) {
+            storage = *arrangement;
+            output = &storage.as_c_speaker_arrangement();
+        } else {
+            output = nullptr;
+        }
+    }
+
     std::optional<AudioShmBuffer>& process_buffers_;
     std::vector<uint8_t>& chunk_;
     AEffect& plugin_;
     VstRect& rect_;
+    std::array<DynamicSpeakerArrangement, 2>& speaker_arrangements_;
     std::string* instance_name_;
 };
 
@@ -644,6 +667,15 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
                     *static_cast<VstRect**>(data) = &editor_rectangle_;
                 }
                 break;
+            case effGetSpeakerArrangement:
+                // Both out-parameters get a null arrangement
+                if (data) {
+                    *static_cast<VstSpeakerArrangement**>(data) = nullptr;
+                }
+                if (value) {
+                    *reinterpret_cast<VstSpeakerArrangement**>(value) = nullptr;
+                }
+                break;
             default:
                 break;
         }
@@ -661,7 +693,8 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
     }
 
     DispatchDataConverter converter(process_buffers_, chunk_data_, plugin_,
-                                    editor_rectangle_, instance_name);
+                                    editor_rectangle_, speaker_arrangements_,
+                                    instance_name);
 
     switch (opcode) {
         case effProcessEvents: {
@@ -898,7 +931,16 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
         return;
     }
 
-    for (int channel = 0; channel < plugin_.numInputs; channel++) {
+    // The plugin may change its channel counts through `audioMasterIOChanged()`
+    // from another thread, while the shared buffers keep the layout from the
+    // last `effMainsChanged()`. Only the channels both agree on are copied.
+    const int num_inputs =
+        std::min(plugin_.numInputs,
+                 static_cast<int>(process_buffers_->num_input_channels(0)));
+    const int num_outputs =
+        std::min(plugin_.numOutputs,
+                 static_cast<int>(process_buffers_->num_output_channels(0)));
+    for (int channel = 0; channel < num_inputs; channel++) {
         T* input_channel = process_buffers_->input_channel_ptr<T>(0, channel);
         std::copy_n(inputs[channel], sample_frames, input_channel);
     }
@@ -917,10 +959,11 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
     const bool processed = with_live_host([&]() {
         sockets_.host_plugin_process_replacing_.send(request);
 
-        // From the Wine side we'll send a zero byte struct back as an
-        // acknowledgement that audio processing has finished. At this point
-        // the audio will have been written to our buffers.
-        sockets_.host_plugin_process_replacing_.receive_single<Ack>();
+        // The response arrives once processing has finished, at which point
+        // the audio has been written to our buffers. It carries the MIDI
+        // events the plugin sent during the block.
+        sockets_.host_plugin_process_replacing_.receive_single(
+            process_response_, process_response_buffer_);
     });
 
     request.midi_events.clear();
@@ -935,7 +978,7 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
         return;
     }
 
-    for (int channel = 0; channel < plugin_.numOutputs; channel++) {
+    for (int channel = 0; channel < num_outputs; channel++) {
         const T* output_channel =
             process_buffers_->output_channel_ptr<T>(0, channel);
 
@@ -964,6 +1007,15 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
     // prevent these events from getting delayed by a sample we'll process them
     // after the plugin is done processing audio rather than during the time
     // we're still waiting on the plugin.
+    // The events the plugin sent during this block come with the response.
+    // Events it sent from other threads in the meantime still arrive through
+    // the host callback socket and are passed on here as well.
+    for (DynamicVstEvents& events : process_response_.midi_events) {
+        host_callback_function_(&plugin_, audioMasterProcessEvents, 0, 0,
+                                &events.as_c_events(), 0.0);
+    }
+    process_response_.midi_events.clear();
+
     std::lock_guard lock(incoming_midi_events_mutex_);
     for (DynamicVstEvents& events : incoming_midi_events_) {
         host_callback_function_(&plugin_, audioMasterProcessEvents, 0, 0,
@@ -1055,10 +1107,8 @@ void Vst2PluginBridge::set_parameter(AEffect* /*plugin*/,
             sockets_.host_plugin_parameters_.receive_single<ParameterResult>();
     });
 
+    // The response carries no value, it only acknowledges the call
     logger_.log_set_parameter_response();
-
-    // This should not contain any values and just serve as an acknowledgement
-    assert(!response.value);
 }
 
 // The below functions are proxy functions for the methods defined in

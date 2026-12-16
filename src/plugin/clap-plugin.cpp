@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#include <atomic>
+#include <mutex>
 
 #include <clap/entry.h>
 
@@ -49,7 +49,15 @@ namespace fs = ghc::filesystem;
  * bridge when this is first incremented from 0, and we'll free the bridge again
  * when a `clap_entry_exit()` call causes this to return back to 0.
  */
-std::atomic_size_t active_instances = 0;
+size_t active_instances = 0;
+
+/**
+ * Held during `clap_entry_init()` and `clap_entry_deinit()`. The CLAP header
+ * asks for a counter and a mutex: with only an atomic counter, a second
+ * `init()` returned `true` while the first one was still creating the bridge.
+ */
+std::mutex active_instances_mutex;
+
 /**
  * The global plugin bridge instance. Only used if this plugin library is used
  * directly. When the library is chainloaded, this will remain a null pointer.
@@ -76,7 +84,8 @@ void log_init_error(const std::exception& error, const fs::path& plugin_path) {
 bool clap_entry_init(const char* /*plugin_path*/) {
     // This function can be called multiple times, so we should make sure to
     // only initialize the bridge on the first call
-    if (active_instances.fetch_add(1, std::memory_order_seq_cst) == 0) {
+    std::lock_guard lock(active_instances_mutex);
+    if (active_instances == 0) {
         assert(!bridge);
 
         // XXX: The host also provides us with the plugin path which we could
@@ -87,28 +96,25 @@ bool clap_entry_init(const char* /*plugin_path*/) {
         try {
             plugin_path = get_this_file_location();
             bridge = std::make_unique<ClapPluginBridge>(plugin_path);
-
-            return true;
         } catch (const std::exception& error) {
             log_init_error(error, plugin_path);
-
-            // Otherwise the next `clap_entry_init()` call would report success
-            // without a bridge
-            active_instances.fetch_sub(1, std::memory_order_seq_cst);
 
             return false;
         }
     }
 
+    active_instances++;
     return true;
 }
 
 void clap_entry_deinit() {
     // We'll free the bridge when this exits brings the reference count back to
     // zero
-    if (active_instances.fetch_sub(1, std::memory_order_seq_cst) == 1) {
-        assert(bridge);
-
+    std::lock_guard lock(active_instances_mutex);
+    if (active_instances == 0) {
+        return;
+    }
+    if (--active_instances == 0) {
         bridge.reset();
     }
 }

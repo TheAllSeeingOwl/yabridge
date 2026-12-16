@@ -272,14 +272,18 @@ std::string url_encode_path(std::string path) {
     return escaped;
 }
 
+// The FTZ (bit 15) and DAZ (bit 6) bits of MXCSR
+constexpr unsigned int mxcsr_ftz_daz_bits = _MM_FLUSH_ZERO_MASK | 0x0040;
+
 ScopedFlushToZero::ScopedFlushToZero() noexcept {
-    old_ftz_mode_ = _MM_GET_FLUSH_ZERO_MODE();
-    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+    const unsigned int mxcsr = _mm_getcsr();
+    old_ftz_mode_ = mxcsr & mxcsr_ftz_daz_bits;
+    _mm_setcsr(mxcsr | mxcsr_ftz_daz_bits);
 }
 
 ScopedFlushToZero::~ScopedFlushToZero() noexcept {
     if (old_ftz_mode_) {
-        _MM_SET_FLUSH_ZERO_MODE(*old_ftz_mode_);
+        _mm_setcsr((_mm_getcsr() & ~mxcsr_ftz_daz_bits) | *old_ftz_mode_);
     }
 }
 

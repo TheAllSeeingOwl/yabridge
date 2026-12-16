@@ -23,28 +23,36 @@ YaParameterChanges::~YaParameterChanges() noexcept {
 }
 
 void YaParameterChanges::clear() noexcept {
-    queues_.clear();
+    num_queues_ = 0;
+}
+
+void YaParameterChanges::resize(size_t num_queues) {
+    while (queues_.size() < num_queues) {
+        queues_.push_back(std::make_unique<YaParamValueQueue>());
+    }
+    num_queues_ = num_queues;
 }
 
 void YaParameterChanges::repopulate(
     Steinberg::Vst::IParameterChanges& original_queues) {
     // Copy over all parameter change queues. `getParameterCount()` is signed,
-    // and a negative value would turn into a huge `size_t`.
+    // and a negative value would turn into a huge `size_t`. More queues than
+    // can be sent are dropped.
     const int32 num_queues = original_queues.getParameterCount();
     if (num_queues <= 0) {
-        queues_.clear();
+        clear();
         return;
     }
 
-    queues_.resize(static_cast<size_t>(num_queues));
-    for (int32 i = 0; i < num_queues; i++) {
+    resize(std::min(static_cast<size_t>(num_queues), max_num_queues));
+    for (size_t i = 0; i < num_queues_; i++) {
         // A queue the host can't give us is passed on as an empty one, so the
         // indices still line up
         if (Steinberg::Vst::IParamValueQueue* queue =
-                original_queues.getParameterData(static_cast<int>(i))) {
-            queues_[i].repopulate(*queue);
+                original_queues.getParameterData(static_cast<int32>(i))) {
+            queues_[i]->repopulate(*queue);
         } else {
-            queues_[i].clear_for_parameter(0);
+            queues_[i]->clear_for_parameter(0);
         }
     }
 }
@@ -57,12 +65,14 @@ IMPLEMENT_FUNKNOWN_METHODS(YaParameterChanges,
 #pragma GCC diagnostic pop
 
 size_t YaParameterChanges::num_parameters() const {
-    return queues_.size();
+    return num_queues_;
 }
 
 void YaParameterChanges::write_back_outputs(
     Steinberg::Vst::IParameterChanges& output_queues) const {
-    for (auto& queue : queues_) {
+    for (size_t i = 0; i < num_queues_; i++) {
+        const YaParamValueQueue& queue = *queues_[i];
+
         // We don't need this, but the SDK requires us to need this
         int32 output_queue_index;
         if (Steinberg::Vst::IParamValueQueue* output_queue =
@@ -74,13 +84,13 @@ void YaParameterChanges::write_back_outputs(
 }
 
 int32 PLUGIN_API YaParameterChanges::getParameterCount() {
-    return static_cast<int32>(queues_.size());
+    return static_cast<int32>(num_queues_);
 }
 
 Steinberg::Vst::IParamValueQueue* PLUGIN_API
 YaParameterChanges::getParameterData(int32 index) {
-    if (index >= 0 && index < static_cast<int32>(queues_.size())) {
-        return &queues_[index];
+    if (index >= 0 && static_cast<size_t>(index) < num_queues_) {
+        return queues_[static_cast<size_t>(index)].get();
     } else {
         return nullptr;
     }
@@ -89,12 +99,22 @@ YaParameterChanges::getParameterData(int32 index) {
 Steinberg::Vst::IParamValueQueue* PLUGIN_API
 YaParameterChanges::addParameterData(const Steinberg::Vst::ParamID& id,
                                      int32& index /*out*/) {
-    index = static_cast<int32>(queues_.size());
+    // Like the SDK's implementation, asking for a parameter that already has
+    // a queue in this cycle returns that queue
+    for (size_t i = 0; i < num_queues_; i++) {
+        if (queues_[i]->parameter_id_ == id) {
+            index = static_cast<int32>(i);
+            return queues_[i].get();
+        }
+    }
 
-    // Tiny hack, resizing avoids calling the constructor the second time we
-    // resize the vector to the same size
-    queues_.resize(queues_.size() + 1);
-    queues_[index].clear_for_parameter(id);
+    if (num_queues_ >= max_num_queues) {
+        return nullptr;
+    }
 
-    return &queues_[index];
+    index = static_cast<int32>(num_queues_);
+    resize(num_queues_ + 1);
+    queues_[num_queues_ - 1]->clear_for_parameter(id);
+
+    return queues_[num_queues_ - 1].get();
 }

@@ -203,6 +203,14 @@ class clap_host_proxy {
     std::atomic_bool has_pending_host_callbacks_ = false;
 
     /**
+     * The same for `clap_host::request_restart()` and
+     * `clap_host::request_process()`, which are passed on from the GUI thread
+     * so the plugin's calling thread does not have to wait.
+     */
+    std::atomic_bool has_pending_restart_request_ = false;
+    std::atomic_bool has_pending_process_request_ = false;
+
+    /**
      * Any timers the plugin has registered through the `timer-support`
      * extension. The timers are registered on the `bridge_`'s IO context.
      * Likely not used on Windows, but who knows. This should not need an

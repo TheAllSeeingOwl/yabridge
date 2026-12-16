@@ -59,6 +59,14 @@ class Vst2Bridge : public HostBridge {
                std::string endpoint_base_dir,
                pid_t parent_pid);
 
+    /**
+     * Closes the sockets before anything else is destroyed. The audio and
+     * parameter threads are declared before `sockets_` and use members
+     * declared after it, so without this the sockets and those members would
+     * be gone while the threads still run.
+     */
+    ~Vst2Bridge() noexcept override;
+
     bool inhibits_event_loop() noexcept override;
 
     /**
@@ -268,4 +276,11 @@ class Vst2Bridge : public HostBridge {
      * responses that have to be handled with `mutual_recursion_.handle()`.
      */
     MutualRecursionHelper<Win32Thread> mutual_recursion_;
+
+    /**
+     * The answer to the current processing request, reused for every block.
+     * Holds the MIDI events the plugin sent during the block, see
+     * `collecting_process_response` in `vst2.cpp`.
+     */
+    Vst2ProcessResponse process_response_;
 };

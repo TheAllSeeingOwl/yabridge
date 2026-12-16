@@ -65,8 +65,11 @@ class Stream {
 
     /**
      * Write the entire buffer to a host provided `clap_ostream_t`.
+     *
+     * @return Whether everything was written. `false` if the host's stream
+     *   reported an error or stopped accepting data.
      */
-    void write_to_stream(const clap_ostream_t& original) const;
+    bool write_to_stream(const clap_ostream_t& original) const;
 
     template <typename S>
     void serialize(S& s) {

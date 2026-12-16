@@ -57,6 +57,12 @@ Win32Thread::Win32Thread(Win32Thread&& o) noexcept
 }
 
 Win32Thread& Win32Thread::operator=(Win32Thread&& o) noexcept {
+    // Like `std::jthread`, which this mimics, and like the destructor, the
+    // thread this object held so far is waited for first instead of being
+    // left running without an owner
+    if (handle_ && handle_ != o.handle_) {
+        WaitForSingleObject(handle_.get(), INFINITE);
+    }
     handle_ = std::move(o.handle_);
     o.handle_.reset();
 

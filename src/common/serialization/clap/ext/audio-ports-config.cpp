@@ -24,7 +24,7 @@ namespace audio_ports_config {
 
 AudioPortsConfig::AudioPortsConfig(const clap_audio_ports_config_t& original)
     : id(original.id),
-      name(original.name),
+      name(string_from_buffer(original.name)),
       input_port_count(original.input_port_count),
       output_port_count(original.output_port_count),
       has_main_input(original.has_main_input),

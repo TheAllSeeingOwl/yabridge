@@ -51,6 +51,13 @@ constexpr size_t yabridge_ptr2_magic = 0xdeadbeef + 420;
 Vst2Bridge* current_bridge_instance = nullptr;
 
 /**
+ * Set on a bridge's audio thread while its plugin processes a block. The
+ * plugin's `audioMasterProcessEvents()` calls during that time are collected
+ * here and sent along with the processed block.
+ */
+thread_local Vst2ProcessResponse* collecting_process_response = nullptr;
+
+/**
  * Callbacks (presumably made from the GUI thread) that may receive responses
  * that have to be handled from the same thread. If we don't do this, then those
  * respones might either cause a deadlock when the plugin uses recursive
@@ -393,6 +400,12 @@ Vst2Bridge::Vst2Bridge(MainContext& main_context,
             };
 
             assert(process_buffers_);
+
+            // MIDI events the plugin sends to the host while it processes
+            // this block are collected in `process_response_` instead of
+            // taking a round trip each, see `host_callback()`
+            process_response_.midi_events.clear();
+            collecting_process_response = &process_response_;
             if (process_request.double_precision) {
                 // XXX: Clangd doesn't let you specify template parameters
                 //      for templated lambdas. This argument should get
@@ -401,12 +414,12 @@ Vst2Bridge::Vst2Bridge(MainContext& main_context,
             } else {
                 do_process(float());
             }
+            collecting_process_response = nullptr;
 
-            // We modified the buffers within the `process_response` object,
-            // so we can just send that object back. Like on the plugin side
-            // we cannot reuse the request object because a plugin may have
-            // a different number of input and output channels
-            sockets_.host_plugin_process_replacing_.send(Ack{}, buffer);
+            // The audio is in the shared memory buffers, so the response only
+            // carries the plugin's MIDI output
+            sockets_.host_plugin_process_replacing_.send(process_response_,
+                                                         buffer);
 
             // See the docstrong on `should_clear_midi_events` for why we
             // don't just clear `next_buffer_midi_events` here
@@ -416,6 +429,15 @@ Vst2Bridge::Vst2Bridge(MainContext& main_context,
 }
 
 #pragma GCC diagnostic pop
+
+Vst2Bridge::~Vst2Bridge() noexcept {
+    // `close()` wakes the audio and parameter threads and waits until their
+    // loops have ended, see `SocketHandler::close()`
+    try {
+        sockets_.close();
+    } catch (...) {
+    }
+}
 
 bool Vst2Bridge::inhibits_event_loop() noexcept {
     return !is_initialized_;
@@ -733,6 +755,27 @@ intptr_t Vst2Bridge::host_callback(AEffect* effect,
                                    void* data,
                                    float option) {
     switch (opcode) {
+        case audioMasterProcessEvents: {
+            // See `collecting_process_response`. Events from any other
+            // thread, or outside of processing, still go over the socket.
+            if (collecting_process_response && data &&
+                collecting_process_response->midi_events.size() <
+                    max_midi_events) {
+                const DynamicVstEvents& events =
+                    collecting_process_response->midi_events.emplace_back(
+                        *static_cast<const VstEvents*>(data));
+                // Logging would copy the events, so this only happens when
+                // every event gets logged
+                if (logger_.logger_.verbosity_ >= Logger::Verbosity::all_events)
+                    [[unlikely]] {
+                    logger_.log_event(false, opcode, index, value, events,
+                                      option, std::nullopt);
+                    logger_.log_event_response(false, opcode, 1, nullptr,
+                                               std::nullopt);
+                }
+                return 1;
+            }
+        } break;
         // During a processing call we'll have already sent the current
         // transport information from the plugin side to avoid an unnecessary
         // callback

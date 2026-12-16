@@ -69,7 +69,14 @@ std::unique_ptr<Vst3PluginBridge, decltype(yabridge_module_free)> bridge(
  * this is first incremented from 0, and we'll free the bridge again when a
  * `ModuleExit()` call causes this to return back to 0.
  */
-std::atomic_size_t active_instances = 0;
+size_t active_instances = 0;
+
+/**
+ * Held while initializing and deinitializing. With only an atomic counter, a
+ * second call returned success while the first one was still creating the
+ * bridge.
+ */
+std::mutex active_instances_mutex;
 
 /**
  * The first time one of the exported functions from this library gets called,
@@ -127,12 +134,10 @@ bool initialize_library() {
 extern "C" YABRIDGE_EXPORT bool ModuleEntry(void*) {
     // This function can be called multiple times, so we should make sure to
     // only initialize the bridge on the first call
-    if (active_instances.fetch_add(1, std::memory_order_seq_cst) == 0) {
+    std::lock_guard lock(active_instances_mutex);
+    if (active_instances == 0) {
         try {
-            // On failure the count is rolled back, or the next call would
-            // report success without a bridge
             if (!initialize_library()) {
-                active_instances.fetch_sub(1, std::memory_order_seq_cst);
                 return false;
             }
 
@@ -143,24 +148,26 @@ extern "C" YABRIDGE_EXPORT bool ModuleEntry(void*) {
                 decltype(bridge)(yabridge_module_init(this_plugin_path.c_str()),
                                  yabridge_module_free);
             if (!bridge) {
-                active_instances.fetch_sub(1, std::memory_order_seq_cst);
                 return false;
             }
         } catch (...) {
-            // Do not let an exception escape the C entry point, and roll back
-            // the instance count as well.
-            active_instances.fetch_sub(1, std::memory_order_seq_cst);
+            // Do not let an exception escape the C entry point
             return false;
         }
     }
 
+    active_instances++;
     return true;
 }
 
 extern "C" YABRIDGE_EXPORT bool ModuleExit() {
     // We'll free the bridge when this exits brings the reference count back to
     // zero
-    if (active_instances.fetch_sub(1, std::memory_order_seq_cst) == 1) {
+    std::lock_guard lock(active_instances_mutex);
+    if (active_instances == 0) {
+        return true;
+    }
+    if (--active_instances == 0) {
         bridge.reset();
     }
 

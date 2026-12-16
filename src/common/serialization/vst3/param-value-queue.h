@@ -72,14 +72,20 @@ class alignas(16) YaParamValueQueue : public Steinberg::Vst::IParamValueQueue {
                                 Steinberg::Vst::ParamValue value,
                                 int32& index /*out*/) override;
 
+    /**
+     * The most points one queue can hold, see `serialize()`.
+     */
+    static constexpr size_t max_num_points = 1 << 16;
+
     template <typename S>
     void serialize(S& s) {
         s.value4b(parameter_id_);
         // TODO: Does bitsery have a built in way to serialize pairs?
-        s.container(queue_, 1 << 16, [](S& s, std::pair<int32, double>& pair) {
-            s.value4b(pair.first);
-            s.value8b(pair.second);
-        });
+        s.container(queue_, max_num_points,
+                    [](S& s, std::pair<int32, double>& pair) {
+                        s.value4b(pair.first);
+                        s.value8b(pair.second);
+                    });
     }
 
     /**

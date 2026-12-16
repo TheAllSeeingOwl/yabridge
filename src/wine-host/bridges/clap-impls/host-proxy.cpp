@@ -155,24 +155,63 @@ clap_host_proxy::host_get_extension(const struct clap_host* host,
     return extension_ptr;
 }
 
+/**
+ * Pass `request_restart()` or `request_process()` on to the native host
+ * without making the calling thread wait. Both are thread-safe in CLAP and
+ * plugins call them from their audio thread. Waiting for the answer there used
+ * to stall that thread until the DAW's GUI thread had run the request. The
+ * message is sent from the Wine GUI thread instead, at most one per kind at a
+ * time. The task looks the instance up again, since the plugin may be gone by
+ * the time it runs.
+ */
+template <typename Request>
+static void send_host_request_async(
+    ClapBridge& bridge,
+    size_t instance_id,
+    std::atomic_bool clap_host_proxy::* pending) {
+    bridge.main_context_.schedule_task([&bridge, instance_id, pending]() {
+        try {
+            {
+                const auto& [instance, _] = bridge.get_instance(instance_id);
+                (instance.host_proxy.get()->*pending).store(false);
+            }
+
+            bridge.send_main_thread_message(
+                Request{.owner_instance_id = instance_id});
+        } catch (const std::out_of_range&) {
+            // The plugin has been removed in the meantime
+        } catch (const std::system_error&) {
+            // The native plugin is gone
+        }
+    });
+}
+
 void CLAP_ABI
 clap_host_proxy::host_request_restart(const struct clap_host* host) {
     assert(host && host->host_data);
-    auto self = static_cast<const clap_host_proxy*>(host->host_data);
+    auto self = static_cast<clap_host_proxy*>(host->host_data);
 
-    self->bridge_.send_mutually_recursive_main_thread_message(
-        clap::host::RequestRestart{.owner_instance_id =
-                                       self->owner_instance_id()});
+    bool expected = false;
+    if (self->has_pending_restart_request_.compare_exchange_strong(expected,
+                                                                   true)) {
+        send_host_request_async<clap::host::RequestRestart>(
+            self->bridge_, self->owner_instance_id(),
+            &clap_host_proxy::has_pending_restart_request_);
+    }
 }
 
 void CLAP_ABI
 clap_host_proxy::host_request_process(const struct clap_host* host) {
     assert(host && host->host_data);
-    auto self = static_cast<const clap_host_proxy*>(host->host_data);
+    auto self = static_cast<clap_host_proxy*>(host->host_data);
 
-    self->bridge_.send_mutually_recursive_main_thread_message(
-        clap::host::RequestProcess{.owner_instance_id =
-                                       self->owner_instance_id()});
+    bool expected = false;
+    if (self->has_pending_process_request_.compare_exchange_strong(expected,
+                                                                   true)) {
+        send_host_request_async<clap::host::RequestProcess>(
+            self->bridge_, self->owner_instance_id(),
+            &clap_host_proxy::has_pending_process_request_);
+    }
 }
 
 void CLAP_ABI
@@ -345,10 +384,12 @@ void CLAP_ABI clap_host_proxy::ext_log_log(const clap_host_t* host,
     // We'll bridge this if possible, otherwise we'll just print the message to
     // the logger (through STDERR)
     if (self->supported_extensions_.supports_log) {
+        // Longer messages are cut, they could not be sent otherwise
         self->bridge_.send_audio_thread_message(clap::ext::log::host::Log{
             .owner_instance_id = self->owner_instance_id(),
             .severity = severity,
-            .msg = msg});
+            .msg = std::string(
+                msg, strnlen(msg, clap::ext::log::host::Log::max_length - 1))});
     } else {
         switch (severity) {
             case CLAP_LOG_DEBUG:

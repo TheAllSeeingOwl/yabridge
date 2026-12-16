@@ -533,12 +533,19 @@ void Vst3Bridge::run() {
 
                 // This is of course only used for calling plugin defined
                 // targets from the host, this will never be called when the
-                // host calls their own targets for whatever reason
-                return instance.registered_context_menus
-                    .at(request.context_menu_id)
-                    .get()
-                    .plugin_targets_[request.target_tag]
-                    ->executeMenuItem(request.tag);
+                // host calls their own targets for whatever reason. A tag
+                // without a target used to insert a null pointer here and
+                // call through it.
+                auto& targets = instance.registered_context_menus
+                                    .at(request.context_menu_id)
+                                    .get()
+                                    .plugin_targets_;
+                const auto target = targets.find(request.target_tag);
+                if (target == targets.end() || !target->second) {
+                    return Steinberg::kInvalidArgument;
+                }
+
+                return target->second->executeMenuItem(request.tag);
             },
             [&](YaEditController::SetComponentState& request)
                 -> YaEditController::SetComponentState::Response {
@@ -591,8 +598,7 @@ void Vst3Bridge::run() {
                         request.id, request.value_normalized, string);
 
                 return YaEditController::GetParamStringByValueResponse{
-                    .result = result,
-                    .string = tchar_pointer_to_u16string(string)};
+                    .result = result, .string = string128_to_u16string(string)};
             },
             [&](const YaEditController::GetParamValueByString& request)
                 -> YaEditController::GetParamValueByString::Response {
@@ -904,7 +910,7 @@ void Vst3Bridge::run() {
                         return YaNoteExpressionController::
                             GetNoteExpressionStringByValueResponse{
                                 .result = result,
-                                .string = tchar_pointer_to_u16string(string)};
+                                .string = string128_to_u16string(string)};
                     },
             [&](const YaNoteExpressionController::
                     GetNoteExpressionValueByString& request)
@@ -1599,7 +1605,7 @@ void Vst3Bridge::run() {
                     });
 
                 return YaUnitInfo::GetProgramNameResponse{
-                    .result = result, .name = tchar_pointer_to_u16string(name)};
+                    .result = result, .name = string128_to_u16string(name)};
             },
             [&](const YaUnitInfo::GetProgramInfo& request)
                 -> YaUnitInfo::GetProgramInfo::Response {
@@ -1613,8 +1619,7 @@ void Vst3Bridge::run() {
 
                 return YaUnitInfo::GetProgramInfoResponse{
                     .result = result,
-                    .attribute_value =
-                        tchar_pointer_to_u16string(attribute_value)};
+                    .attribute_value = string128_to_u16string(attribute_value)};
             },
             [&](const YaUnitInfo::HasProgramPitchNames& request)
                 -> YaUnitInfo::HasProgramPitchNames::Response {
@@ -1634,7 +1639,7 @@ void Vst3Bridge::run() {
                         request.midi_pitch, name);
 
                 return YaUnitInfo::GetProgramPitchNameResponse{
-                    .result = result, .name = tchar_pointer_to_u16string(name)};
+                    .result = result, .name = string128_to_u16string(name)};
             },
             [&](const YaUnitInfo::GetSelectedUnit& request)
                 -> YaUnitInfo::GetSelectedUnit::Response {
@@ -3726,18 +3731,23 @@ size_t Vst3Bridge::register_object_instance(
                         // know where it should point the `AudioBusBuffers` to
                         // HACK: IK-Multimedia's T-RackS 5 will hang if audio
                         //       processing is done from the audio thread while
-                        //       the plugin is in offline processing mode. Yes
-                        //       that's as silly as it sounds.
+                        //       the plugin is in offline processing mode. This
+                        //       used to be done for every plugin, which costs a
+                        //       thread hop per block, serializes exports in
+                        //       plugin groups, and ran without flush-to-zero.
+                        //       It now has to be enabled in `yabridge.toml`.
                         tresult result;
                         auto& reconstructed = request.data.reconstruct(
                             instance.process_buffers_input_pointers,
                             instance.process_buffers_output_pointers);
-                        if (instance.process_setup &&
+                        if (config_.offline_processing_on_gui_thread &&
+                            instance.process_setup &&
                             instance.process_setup->processMode ==
                                 Steinberg::Vst::kOffline) {
                             result = main_context_
                                          .run_in_context([&instance = instance,
                                                           &reconstructed]() {
+                                             ScopedFlushToZero gui_ftz_guard;
                                              return instance.interfaces
                                                  .audio_processor->process(
                                                      reconstructed);

@@ -90,9 +90,15 @@ struct GetInfosResponse {
      */
     std::vector<std::optional<ParamInfo>> infos;
 
+    /**
+     * The most parameters that can be sent. The Wine side leaves out the
+     * rest.
+     */
+    static constexpr size_t max_num_infos = 1 << 16;
+
     template <typename S>
     void serialize(S& s) {
-        s.container(infos, 1 << 16, [](S& s, auto& v) {
+        s.container(infos, max_num_infos, [](S& s, auto& v) {
             s.ext(v, bitsery::ext::InPlaceOptional{});
         });
     }

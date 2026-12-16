@@ -105,6 +105,18 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
         set_realtime_priority(true);
         pthread_setname_np(pthread_self(), "host-callbacks");
 
+        // Copy one of the host objects a plugin proxy holds, such as its
+        // component handler. The proxy map's lock is released before the
+        // callback reaches the host. The host may wait for its GUI thread
+        // during the callback, and creating or destroying an instance of this
+        // plugin on that thread needs the lock exclusively, so holding it here
+        // could make both wait forever. The copy keeps the host object alive
+        // on its own.
+        const auto host_object = [&](size_t instance_id, auto member) {
+            const auto& [proxy_object, _] = get_proxy(instance_id);
+            return proxy_object.copy_host_object(proxy_object.*member);
+        };
+
 #ifdef WITH_ARA
         const auto resolve_proxy =
             [&](native_size_t id) -> std::shared_ptr<AraDocumentControllerProxy> {
@@ -143,68 +155,87 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const YaComponentHandler::BeginEdit& request)
                     -> YaComponentHandler::BeginEdit::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::component_handler_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_)).beginEdit(
+                    return required_host_object(host_object_ptr).beginEdit(
                         request.id);
                 },
                 [&](const YaComponentHandler::PerformEdit& request)
                     -> YaComponentHandler::PerformEdit::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::component_handler_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_)).performEdit(
+                    return required_host_object(host_object_ptr).performEdit(
                         request.id, request.value_normalized);
                 },
                 [&](const YaComponentHandler::EndEdit& request)
                     -> YaComponentHandler::EndEdit::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::component_handler_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_)).endEdit(request.id);
+                    return required_host_object(host_object_ptr)
+                        .endEdit(request.id);
                 },
                 [&](const YaComponentHandler::RestartComponent& request)
                     -> YaComponentHandler::RestartComponent::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    Steinberg::IPtr<Steinberg::Vst::IComponentHandler>
+                        component_handler;
+                    {
+                        const auto& [proxy_object, _] =
+                            get_proxy(request.owner_instance_id);
 
-                    // To err on the safe side, we'll just always clear out all
-                    // of our caches whenever a plugin requests a restart
-                    proxy_object.clear_caches();
+                        // To err on the safe side, we'll just always clear out
+                        // all of our caches whenever a plugin requests a
+                        // restart
+                        proxy_object.clear_caches();
+                        component_handler = proxy_object.copy_host_object(
+                            proxy_object.component_handler_);
+                    }
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_)).restartComponent(
-                        request.flags);
+                    // The host may well reload the plugin or create another
+                    // instance during this call, which needs the lock
+                    return required_host_object(component_handler)
+                        .restartComponent(request.flags);
                 },
                 [&](const YaComponentHandler2::SetDirty& request)
                     -> YaComponentHandler2::SetDirty::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::component_handler_2_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_2_)).setDirty(
+                    return required_host_object(host_object_ptr).setDirty(
                         request.state);
                 },
                 [&](const YaComponentHandler2::RequestOpenEditor& request)
                     -> YaComponentHandler2::RequestOpenEditor::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::component_handler_2_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_2_)).requestOpenEditor(
-                        request.name.c_str());
+                    return required_host_object(host_object_ptr)
+                        .requestOpenEditor(request.name.c_str());
                 },
                 [&](const YaComponentHandler2::StartGroupEdit& request)
                     -> YaComponentHandler2::StartGroupEdit::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::component_handler_2_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_2_)).startGroupEdit();
+                    return required_host_object(host_object_ptr)
+                        .startGroupEdit();
                 },
                 [&](const YaComponentHandler2::FinishGroupEdit& request)
                     -> YaComponentHandler2::FinishGroupEdit::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::component_handler_2_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.component_handler_2_)).finishGroupEdit();
+                    return required_host_object(host_object_ptr)
+                        .finishGroupEdit();
                 },
                 [&](const YaComponentHandler3::CreateContextMenu& request)
                     -> YaComponentHandler3::CreateContextMenu::Response {
@@ -250,14 +281,13 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                 [&](const YaComponentHandlerBusActivation::RequestBusActivation&
                         request) -> YaComponentHandlerBusActivation::
                                      RequestBusActivation::Response {
-                                         const auto& [proxy_object, _] =
-                                             get_proxy(
-                                                 request.owner_instance_id);
+                                         const auto host_object_ptr = host_object(
+                                             request.owner_instance_id,
+                                             &Vst3PluginProxyImpl::
+                                                 component_handler_bus_activation_);
 
                                          return required_host_object(
-                                                    proxy_object.copy_host_object(
-                                                        proxy_object
-                                                            .component_handler_bus_activation_))
+                                                    host_object_ptr)
                                              .requestBusActivation(
                                                  request.type, request.dir,
                                                  request.index, request.state);
@@ -303,27 +333,48 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                 },
                 [&](const YaContextMenu::Popup& request)
                     -> YaContextMenu::Popup::Response {
-                    // The lock is not held while this waits for the host's GUI thread.
-                    // Creating or destroying another object of this plugin
-                    // needs exclusive access on that same thread, and both
-                    // threads would then wait for each other forever.
-                    Vst3PluginProxyImpl& proxy_object =
-                        get_proxy(request.owner_instance_id).first;
+                    // REAPER requires this to be run from its provided event
+                    // loop or else it will likely segfault at some point. The
+                    // task is queued while the locks keep the plugin proxy and
+                    // the view alive, and the wait happens without them:
+                    // creating or destroying another object of this plugin
+                    // needs exclusive access on the host's GUI thread, and
+                    // both threads would then wait for each other forever. The
+                    // task holds its own reference to the menu.
+                    Vst3PlugViewProxyImpl* plug_view = nullptr;
+                    Steinberg::IPtr<Steinberg::Vst::IContextMenu> menu;
+                    std::optional<std::future<tresult>> scheduled;
+                    {
+                        const auto& [proxy_object, _] =
+                            get_proxy(request.owner_instance_id);
+                        {
+                            std::lock_guard menus_lock(
+                                proxy_object.context_menus_mutex_);
+                            menu = proxy_object.context_menus_
+                                       .at(request.context_menu_id)
+                                       .menu;
+                        }
 
-                    Vst3PlugViewProxyImpl* plug_view =
-                        proxy_object.last_created_plug_view_;
-                    if (!plug_view) {
-                        return Steinberg::kResultFalse;
+                        std::lock_guard view_lock(
+                            proxy_object.plug_view_mutex_);
+                        plug_view = proxy_object.last_created_plug_view_;
+                        if (!plug_view) {
+                            return Steinberg::kResultFalse;
+                        }
+
+                        scheduled = plug_view->try_schedule_gui_task(
+                            [menu, x = request.x, y = request.y]() -> tresult {
+                                return menu->popup(x, y);
+                            });
+                    }
+                    if (scheduled) {
+                        return scheduled->get();
                     }
 
-                    // REAPER requires this to be run from its provided event
-                    // loop or else it will likely segfault at some point
-                    return plug_view->run_gui_task(
-                        [&, &proxy_object = proxy_object]() -> tresult {
-                            return proxy_object.context_menus_
-                                .at(request.context_menu_id)
-                                .menu->popup(request.x, request.y);
-                        });
+                    // A host without `IRunLoop`
+                    return plug_view->run_gui_task([&]() -> tresult {
+                        return menu->popup(request.x, request.y);
+                    });
                 },
                 [&](YaContextMenuTarget::ExecuteMenuItem& request)
                     -> YaContextMenuTarget::ExecuteMenuItem::Response {
@@ -395,35 +446,51 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
 
                     return YaHostApplication::GetNameResponse{
                         .result = result,
-                        .name = tchar_pointer_to_u16string(name),
+                        .name = string128_to_u16string(name),
                     };
                 },
                 [&](YaPlugFrame::ResizeView& request)
                     -> YaPlugFrame::ResizeView::Response {
-                    // The lock is not held while this waits for the host's GUI thread.
-                    // Creating or destroying another object of this plugin
-                    // needs exclusive access on that same thread, and both
-                    // threads would then wait for each other forever.
-                    Vst3PluginProxyImpl& proxy_object =
-                        get_proxy(request.owner_instance_id).first;
-
+                    // REAPER requires this to be run from its provided event
+                    // loop or else it will likely segfault at some point. As
+                    // with `Popup`, the task is queued while the locks keep
+                    // the view alive, and the wait happens without them.
                     // XXX: As mentioned elsewhere, since VST3 only supports a
                     //      single plug view type at the moment we'll just
                     //      assume that this function is called from the last
                     //      (and only) `IPlugView*` instance returned by the
                     //      plugin.
-                    Vst3PlugViewProxyImpl* plug_view =
-                        proxy_object.last_created_plug_view_;
-                    if (!plug_view) {
-                        return Steinberg::kResultFalse;
+                    auto resize = [new_size = request.new_size](
+                                            Vst3PlugViewProxyImpl* view) mutable
+                        -> tresult {
+                        return required_host_object(view->plug_frame_)
+                            .resizeView(view, &new_size);
+                    };
+
+                    Vst3PlugViewProxyImpl* plug_view = nullptr;
+                    std::optional<std::future<tresult>> scheduled;
+                    {
+                        const auto& [proxy_object, _] =
+                            get_proxy(request.owner_instance_id);
+                        std::lock_guard view_lock(
+                            proxy_object.plug_view_mutex_);
+                        plug_view = proxy_object.last_created_plug_view_;
+                        if (!plug_view) {
+                            return Steinberg::kResultFalse;
+                        }
+
+                        scheduled = plug_view->try_schedule_gui_task(
+                            [resize, plug_view]() mutable -> tresult {
+                                return resize(plug_view);
+                            });
+                    }
+                    if (scheduled) {
+                        return scheduled->get();
                     }
 
-                    // REAPER requires this to be run from its provided event
-                    // loop or else it will likely segfault at some point
-                    return plug_view->run_gui_task([&]() -> tresult {
-                        return required_host_object(plug_view->plug_frame_).resizeView(
-                            plug_view, &request.new_size);
-                    });
+                    // A host without `IRunLoop`
+                    return plug_view->run_gui_task(
+                        [&]() -> tresult { return resize(plug_view); });
                 },
                 [&](const YaPlugInterfaceSupport::IsPlugInterfaceSupported&
                         request)
@@ -448,58 +515,67 @@ Vst3PluginBridge::Vst3PluginBridge(const ghc::filesystem::path& plugin_path)
                         },
                 [&](const YaProgress::Start& request)
                     -> YaProgress::Start::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::progress_);
 
                     Steinberg::Vst::IProgress::ID out_id;
-                    const tresult result = required_host_object(proxy_object.copy_host_object(proxy_object.progress_)).start(
-                        request.type,
-                        request.optional_description
-                            ? u16string_to_tchar_pointer(
-                                  *request.optional_description)
-                            : nullptr,
-                        out_id);
+                    const tresult result =
+                        required_host_object(host_object_ptr)
+                            .start(request.type,
+                                   request.optional_description
+                                       ? u16string_to_tchar_pointer(
+                                             *request.optional_description)
+                                       : nullptr,
+                                   out_id);
 
                     return YaProgress::StartResponse{.result = result,
                                                      .out_id = out_id};
                 },
                 [&](const YaProgress::Update& request)
                     -> YaProgress::Update::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::progress_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.progress_)).update(request.id,
-                                                          request.norm_value);
+                    return required_host_object(host_object_ptr)
+                        .update(request.id, request.norm_value);
                 },
                 [&](const YaProgress::Finish& request)
                     -> YaProgress::Finish::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::progress_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.progress_)).finish(request.id);
+                    return required_host_object(host_object_ptr)
+                        .finish(request.id);
                 },
                 [&](const YaUnitHandler::NotifyUnitSelection& request)
                     -> YaUnitHandler::NotifyUnitSelection::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::unit_handler_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.unit_handler_)).notifyUnitSelection(
-                        request.unit_id);
+                    return required_host_object(host_object_ptr)
+                        .notifyUnitSelection(request.unit_id);
                 },
                 [&](const YaUnitHandler::NotifyProgramListChange& request)
                     -> YaUnitHandler::NotifyProgramListChange::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::unit_handler_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.unit_handler_)).notifyProgramListChange(
-                        request.list_id, request.program_index);
+                    return required_host_object(host_object_ptr)
+                        .notifyProgramListChange(request.list_id,
+                                                 request.program_index);
                 },
                 [&](const YaUnitHandler2::NotifyUnitByBusChange& request)
                     -> YaUnitHandler2::NotifyUnitByBusChange::Response {
-                    const auto& [proxy_object, _] =
-                        get_proxy(request.owner_instance_id);
+                    const auto host_object_ptr =
+                        host_object(request.owner_instance_id,
+                                    &Vst3PluginProxyImpl::unit_handler_2_);
 
-                    return required_host_object(proxy_object.copy_host_object(proxy_object.unit_handler_2_))
+                    return required_host_object(host_object_ptr)
                         .notifyUnitByBusChange();
                 },
 #ifdef WITH_ARA

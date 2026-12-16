@@ -72,7 +72,7 @@ const clap_istream_t* Stream::istream() {
     return &istream_vtable_;
 }
 
-void Stream::write_to_stream(const clap_ostream_t& original) const {
+bool Stream::write_to_stream(const clap_ostream_t& original) const {
     // The host may not let us write the whole stream all at once, so we need to
     // keep track of how many bytes we've written and keep going until
     // everything has been written back to the host.
@@ -81,17 +81,29 @@ void Stream::write_to_stream(const clap_ostream_t& original) const {
         const int64_t actual_written_bytes =
             original.write(&original, buffer_.data() + num_bytes_written,
                            buffer_.size() - num_bytes_written);
-        assert(actual_written_bytes > 0);
+        // An error (`-1`), or a stream that takes nothing at all, means the
+        // state could not be saved. This used to be an assertion.
+        if (actual_written_bytes <= 0) {
+            return false;
+        }
 
-        num_bytes_written += actual_written_bytes;
+        num_bytes_written += static_cast<size_t>(actual_written_bytes);
     }
+
+    return true;
 }
 
 int64_t CLAP_ABI Stream::ostream_write(const struct clap_ostream* stream,
                                        const void* buffer,
                                        uint64_t size) {
-    assert(stream && stream->ctx && buffer);
+    assert(stream && stream->ctx);
     auto self = static_cast<Stream*>(stream->ctx);
+    if (size == 0) {
+        return 0;
+    }
+    if (!buffer) {
+        return -1;
+    }
 
     // We can just read everything at the same time. A write that would make
     // the stream too large to be sent fails, so the plugin's save fails
@@ -111,8 +123,14 @@ int64_t CLAP_ABI Stream::ostream_write(const struct clap_ostream* stream,
 int64_t CLAP_ABI Stream::istream_read(const struct clap_istream* stream,
                                       void* buffer,
                                       uint64_t size) {
-    assert(stream && stream->ctx && buffer);
+    assert(stream && stream->ctx);
     auto self = static_cast<Stream*>(stream->ctx);
+    if (size == 0) {
+        return 0;
+    }
+    if (!buffer) {
+        return -1;
+    }
 
     // `self->read_pos` is a cursor in the buffer. CLAP streams always read from
     // begin to end with no way to rewind.

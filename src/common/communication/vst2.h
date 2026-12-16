@@ -17,6 +17,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstring>
 
 #include "../logging/vst2.h"
 #include "../serialization/vst2.h"
@@ -424,6 +425,21 @@ class Vst2Sockets final : public Sockets {
 };
 
 /**
+ * Copy the speaker arrangement a plugin pointed one of the
+ * `effGetSpeakerArrangement()` out-parameters at. A null pointer, or one with
+ * an impossible number of speakers, is answered with no arrangement.
+ */
+inline Vst2EventResult::Payload read_plugin_speaker_arrangement(
+    const VstSpeakerArrangement* arrangement) {
+    if (!arrangement || arrangement->num_speakers < 0 ||
+        static_cast<size_t>(arrangement->num_speakers) > max_audio_channels) {
+        return nullptr;
+    }
+
+    return DynamicSpeakerArrangement(*arrangement);
+}
+
+/**
  * Unmarshall an `Vst2Event::Payload` back to the representation used by VST2,
  * pass that value to a callback function (either `AEffect::dispatcher()` for
  * host -> plugin events or `audioMaster()` for plugin -> host events), and then
@@ -459,7 +475,7 @@ Vst2EventResult passthrough_event(AEffect* plugin,
     // `*static_cast<void**>(string_buffer.data)` will be a null pointer if the
     // plugin is supposed to write a pointer there but doesn't (such as with
     // `effEditGetRect`/`WantsVstRect`).
-    std::array<char, max_string_length> string_buffer{};
+    std::array<char, max_string_payload_length> string_buffer{};
 
     auto read_payload_fn = overload{
         [](const std::nullptr_t&) -> void* { return nullptr; },
@@ -507,7 +523,9 @@ Vst2EventResult passthrough_event(AEffect* plugin,
         [](VstPatchChunkInfo& info) -> void* { return &info; },
         [&](const WantsVstRect&) -> void* { return string_buffer.data(); },
         [](const WantsVstTimeInfo&) -> void* { return nullptr; },
-        [&](const WantsString&) -> void* { return string_buffer.data(); }};
+        [&](const WantsString&) -> void* { return string_buffer.data(); },
+        // Set below, this needs a different pointer for `data` and `value`
+        [](const WantsSpeakerArrangement&) -> void* { return nullptr; }};
 
     // Almost all events pass data through the `data` argument. There are two
     // events, `effSetSpeakerArrangement()` and `effGetSpeakerArrangement()`
@@ -517,6 +535,23 @@ Vst2EventResult passthrough_event(AEffect* plugin,
     if (event.value_payload) {
         value = reinterpret_cast<intptr_t>(
             std::visit(read_payload_fn, *event.value_payload));
+    }
+
+    // `effGetSpeakerArrangement()` passes two out-pointers, which the plugin
+    // sets to point at its own speaker arrangements. See
+    // `WantsSpeakerArrangement`.
+    VstSpeakerArrangement* data_arrangement = nullptr;
+    VstSpeakerArrangement* value_arrangement = nullptr;
+    const bool data_wants_arrangement =
+        std::holds_alternative<WantsSpeakerArrangement>(event.payload);
+    const bool value_wants_arrangement =
+        event.value_payload &&
+        std::holds_alternative<WantsSpeakerArrangement>(*event.value_payload);
+    if (data_wants_arrangement) {
+        data = &data_arrangement;
+    }
+    if (value_wants_arrangement) {
+        value = reinterpret_cast<intptr_t>(&value_arrangement);
     }
 
     // The other arguments are simple value types that we can pass to the plugin
@@ -587,7 +622,10 @@ Vst2EventResult passthrough_event(AEffect* plugin,
             }
         },
         [&](const WantsString&) -> Vst2EventResult::Payload {
-            return std::string(static_cast<char*>(data));
+            // Bounded, since a string the size of the buffer has no terminator
+            const char* string = static_cast<const char*>(data);
+            return std::string(string,
+                               strnlen(string, max_string_payload_length - 1));
         },
         [](const VstIOProperties& props) -> Vst2EventResult::Payload {
             return props;
@@ -609,6 +647,13 @@ Vst2EventResult passthrough_event(AEffect* plugin,
     if (event.value_payload) {
         value_response_data =
             std::visit(write_payload_fn, *event.value_payload);
+    }
+    if (data_wants_arrangement) {
+        response_data = read_plugin_speaker_arrangement(data_arrangement);
+    }
+    if (value_wants_arrangement) {
+        value_response_data =
+            read_plugin_speaker_arrangement(value_arrangement);
     }
 
     return Vst2EventResult{.return_value = return_value,

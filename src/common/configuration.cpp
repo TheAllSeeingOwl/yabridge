@@ -126,6 +126,12 @@ Configuration::Configuration(const fs::path& config_path,
                 } else {
                     invalid_options.emplace_back(key);
                 }
+            } else if (key == "offline_processing_on_gui_thread") {
+                if (const auto parsed_value = value.as_boolean()) {
+                    offline_processing_on_gui_thread = parsed_value->get();
+                } else {
+                    invalid_options.emplace_back(key);
+                }
             } else {
                 unknown_options.emplace_back(key);
             }
