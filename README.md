@@ -2,7 +2,7 @@
 
 This is a fork of [robbert-vdh/yabridge](https://github.com/robbert-vdh/yabridge),
 which runs Windows VST2, VST3 and CLAP plugins in Linux plugin hosts through
-Wine. It is at version 7.0.3 and is based on upstream's `master` branch. The
+Wine. It is at version 7.0.4 and is based on upstream's `master` branch. The
 last upstream release is 5.1.1.
 
 This README only describes what is different from upstream. Setting up plugins,
